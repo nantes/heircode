@@ -1669,7 +1669,7 @@ mod tests {
         let svc = HostedService::restore(url.to_string()).await.unwrap();
         let StartOutcome::Created { match_id, .. } = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "7777777777777777", &b, pick(&b), false).await else { panic!("start") };
         if !restore { return (svc, match_id, a, b); }
-        svc.shutdown().await; // abrupt: lease expires, nobody connected anywhere
+        crate::ranked_presence::clear_all(); svc.shutdown().await; tokio::time::sleep(std::time::Duration::from_millis(50)).await; crate::ranked_presence::clear_all(); // abrupt: lease expires, nobody connected anywhere
         sqlx::query("UPDATE meow_writer_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE match_id=$1").bind(&match_id).execute(pool).await.unwrap();
         let restarted = HostedService::restore(url.to_string()).await.unwrap();
         assert!(restarted.state().matches.lock().unwrap().contains_key(&match_id), "restored");
@@ -1710,7 +1710,7 @@ mod tests {
         ms(2500).await;
         assert_eq!(match_state(&pool, &id).await, "active", "both returned: neither surrendered nor annulled");
         assert!(!rated(&pool, &a).await && !rated(&pool, &b).await);
-        svc.shutdown().await;
+        crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
 
         // 2. restart, NOBODY RETURNS: effective clock = void window from when both were absent (not window + void window).
         let (svc, id, a, b) = ranked_setup(&url, &pool, true).await;
@@ -1725,7 +1725,7 @@ mod tests {
         assert_voided_clean(&pool, &id, &a, &b, &before).await;
         let marked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_matches WHERE id=$1 AND voided_at IS NOT NULL AND outcome->>'reason'='server_restart_nobody_returned')").bind(&id).fetch_one(&pool).await.unwrap();
         assert!(marked, "durable void record for whoever returns late");
-        svc.shutdown().await;
+        crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
 
         // 3. restart, ONLY ONE RETURNS: per the proposal ("si vuelven los dos sigue; si no, se anula") it is annulled, the one who returned is not a winner.
         let (svc, id, a, b) = ranked_setup(&url, &pool, true).await;
@@ -1736,7 +1736,7 @@ mod tests {
         assert_eq!(match_state(&pool, &id).await, "active", "returning A does not turn B's absence into a defeat during the grace");
         for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
         assert_voided_clean(&pool, &id, &a, &b, &lives(&pool).await).await;
-        svc.shutdown().await;
+        crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
 
         // 4. restore grace: a restored encounter gets extra time (configurable) before annulment.
         std::env::set_var("MEOW_RANKED_RESTORE_EXTRA_MS", "1500");
@@ -1745,7 +1745,7 @@ mod tests {
         assert_eq!(match_state(&pool, &id).await, "active", "1500 + 1500 extra: still active at 2.2 s");
         for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
         assert_eq!(match_state(&pool, &id).await, "voided");
-        svc.shutdown().await;
+        crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
         std::env::set_var("MEOW_RANKED_RESTORE_EXTRA_MS", "0");
 
         // 5. RACE without restart: A drops, B drops 400 ms later (before A's single window ends): nobody surrenders when A's window ends.
@@ -1758,7 +1758,7 @@ mod tests {
         assert_eq!(match_state(&pool, &id).await, "active", "no one surrendered by timer order");
         for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
         assert_voided_clean(&pool, &id, &a, &b, &before).await;
-        svc.shutdown().await;
+        crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
 
         // 6. a single absent human still surrenders after the (provisional) window; rival keeps the win; rating settles once.
         let (svc, id, a, b) = ranked_setup(&url, &pool, false).await;
@@ -1768,7 +1768,7 @@ mod tests {
         let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap().unwrap();
         let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap().unwrap();
         assert!((ra.version, rb.version) == (1, 1) && ra.rating.stored.visible > rb.rating.stored.visible, "single absent loses, present wins");
-        svc.shutdown().await;
-        pool.close().await;
+        crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
+        crate::ranked_presence::clear_all(); pool.close().await;
     }
 }

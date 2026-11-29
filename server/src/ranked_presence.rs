@@ -94,7 +94,7 @@ pub fn still_absent(sid: &str, player: &str, generation: u64) -> bool { reg().lo
 pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
     let Some(pool) = st.pool.as_ref() else { return };
     let reason = reasons().lock().unwrap().get(sid).copied().unwrap_or(ABSENT_BOTH);
-    let voided = match crate::lab::void_ranked(pool, sid, reason).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed: {e}"); false } };
+    let voided = match crate::lab::void_ranked(pool, sid, reason).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed for {sid}: {e}"); false } };
     if voided {
         let game = st.matches.lock().unwrap().remove(sid);
         if let Some(g) = game {
@@ -108,6 +108,8 @@ pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
 pub fn rival_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().keys().any(|(s, p)| s == sid && p != player) }
 pub fn is_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().contains_key(&(sid.to_string(), player.to_string())) }
 pub fn clear(sid: &str) { reg().lock().unwrap().retain(|(s, _), _| s != sid); episodes().lock().unwrap().remove(sid); reasons().lock().unwrap().remove(sid); }
+/// Drops every armed absence/episode record so pending timers become no-ops (used when a pool is closed under them, e.g. test teardown).
+pub fn clear_all() { reg().lock().unwrap().clear(); episodes().lock().unwrap().clear(); reasons().lock().unwrap().clear(); }
 
 #[cfg(test)]
 mod tests {

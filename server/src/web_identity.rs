@@ -917,13 +917,15 @@ mod hosted_http_preparation_tests {
         let names = ["demo_alba", "demo_bruno"];
         for p in names {
             sqlx::query("INSERT INTO lab_players(id) VALUES($1) ON CONFLICT DO NOTHING").bind(p).execute(&pool).await.unwrap();
+            let unseeded = std::env::var("MEOW_DEMO_UNSEEDED").is_ok();
             let id: i32 = sqlx::query_scalar("INSERT INTO entities(shape_type,hp_gen,speed_gen,power_gen,energy_gen) VALUES('triangle',100,10,20,30) RETURNING id").fetch_one(&pool).await.unwrap();
             sqlx::query("INSERT INTO lab_owned_units(entity_id,player_id) VALUES($1,$2)").bind(id).bind(p).execute(&pool).await.unwrap();
             let chip = format!("{p}_c_{id}");
             sqlx::query("INSERT INTO lab_class_chips(id,player_id,class) VALUES($1,$2,'triangle')").bind(&chip).bind(p).execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO lab_chip_assignments(chip_id,entity_id,ability) VALUES($1,$2,'FiloEstocada')").bind(&chip).bind(id).execute(&pool).await.unwrap();
+            if !unseeded { sqlx::query("INSERT INTO lab_chip_assignments(chip_id,entity_id,ability) VALUES($1,$2,'FiloEstocada')").bind(&chip).bind(id).execute(&pool).await.unwrap(); }
+            if unseeded { let id2: i32 = sqlx::query_scalar("INSERT INTO entities(shape_type,hp_gen,speed_gen,power_gen,energy_gen) VALUES('triangle',100,12,18,30) RETURNING id").fetch_one(&pool).await.unwrap(); sqlx::query("INSERT INTO lab_owned_units(entity_id,player_id) VALUES($1,$2)").bind(id2).bind(p).execute(&pool).await.unwrap(); }
             crate::club::ensure(&pool, p).await.unwrap();
-            { crate::club::save_lineup(&pool, p, vec![crate::preparation::TrialChoice { individual_id: id.to_string(), ability: crate::skills::SkillType::FiloEstocada }], 0).await.unwrap(); }
+            if !unseeded { crate::club::save_lineup(&pool, p, vec![crate::preparation::TrialChoice { individual_id: id.to_string(), ability: crate::skills::SkillType::FiloEstocada }], 0).await.unwrap(); }
             sqlx::query("INSERT INTO meow_private_accounts(account_id,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(format!("acc_{p}")).bind(p).execute(&pool).await.unwrap();
         }
         let service = HostedService::restore(url.clone()).await.unwrap();
