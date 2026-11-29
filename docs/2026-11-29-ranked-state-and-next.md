@@ -48,3 +48,9 @@ Run the real server binary against embedded PG, start a ranked match with two cl
 
 ## Limitation (not changed): restarts extend absence
 Each restore starts a fresh episode clock, so repeated crashes or restarts lengthen the time a both-absent encounter can wait. Observed with a double kill. No policy change made.
+
+## Why the before-commit crash ends completed (reconciled)
+- Order: the terminal decision is first saved durably (`lab::stage` into `lab_pending_results`, `effects_applied=false`), then `finalize` applies effects. `lab::recover` / `recover_one` re-run every row with `effects_applied=false` at restart and on resume, and tell the caller the match is decided, so the absence policy is never reached for it.
+- Evidence (/tmp/kill9-F2.log, point `settle_before_commit`): at death the pending row exists with `effects_applied=false` and a surrender by demo_bruno; match active, no ratings, 2 locks. After restart: same row `effects_applied=true`, match completed, locks 0, ratings once at version 1.
+- Limit: tested with a surrender decision. A non-surrender victory shares the same recovery path; at DB level it is covered by an existing test (stage, failed finalize with injected failure, recover, finalize: chip destroyed once, no double effect). No new process-level case was added because it would not exercise different code.
+- Harness error: the first `has_surrender` column in the snapshot used a wrong jsonb path and printed false; the message text shows the surrender. Harness bug, not product.
