@@ -54,7 +54,7 @@ void HostedSession.open(location).then((opened) => {
       status.textContent = v.reason === "server_restart_nobody_returned"
         ? "Encuentro anulado: el servidor se reinició y no volvieron los dos a tiempo."
         : "Encuentro anulado: ninguno de los dos volvió a tiempo.";
-      details.textContent = "Sin cambios de ranking. Tus unidades quedan como estaban.";
+      notice.hidden = false; notice.textContent = "Sin cambios de ranking. Tus unidades quedan como estaban.";
       return;
     }
   } catch { /* fall through to the generic message */ }

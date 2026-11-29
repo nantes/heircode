@@ -216,8 +216,14 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
     fn queue_svc()->&'static crate::queue_service::QueueService{static Q:std::sync::OnceLock<crate::queue_service::QueueService>=std::sync::OnceLock::new();Q.get_or_init(||{let mut c=crate::rating_queue::QueueConfig::default();if let Some(v)=std::env::var("MEOW_QUEUE_MAX_WAIT_SECS").ok().and_then(|v|v.parse().ok()){c.max_wait_secs=v;}crate::queue_service::QueueService::with_cfg(c)})}
     /// Presence + status in one call (each poll is a heartbeat). Simulation only: never starts a match.
     #[cfg(any(test,feature="local-hosted"))]
-    async fn queue_status(Extension(player):Extension<VerifiedPlayer>)->Response{
-        Json(serde_json::to_value(queue_svc().poll(player.id(),now_secs())).unwrap_or_default()).into_response()
+    async fn queue_status(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>)->Response{
+        let mut view=queue_svc().poll(player.id(),now_secs());
+        // A started encounter that is no longer active (finished, surrendered, annulled) must not stay as "started" in the queue.
+        if let (crate::queue_service::View::MatchStarted{match_id},Some(pool))=(&view,state.pool.as_ref()){
+            let active:Option<String>=sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(match_id).fetch_optional(pool).await.ok().flatten();
+            if matches!(active.as_deref(),Some(s) if s!="active"){queue_svc().match_ended(match_id);view=queue_svc().poll(player.id(),now_secs());}
+        }
+        Json(serde_json::to_value(view).unwrap_or_default()).into_response()
     }
     #[cfg(any(test,feature="local-hosted"))]
     async fn queue_join(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>,headers:axum::http::HeaderMap)->Response{
@@ -882,6 +888,17 @@ mod hosted_http_preparation_tests {
         assert!(ra.rating.stored.visible > rb.rating.stored.visible, "the one who stayed wins");
         let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(&mid).fetch_one(&pool).await.unwrap();
         assert_eq!(locks, 0, "units are released");
+        // the finished encounter no longer shows as "started" in the queue, for either player
+        for c in [&ca,&cb]{let v=js(http(addr,"/me/queue",Some(c)).await.split_once("\r\n\r\n").unwrap().1);assert_ne!(v["state"],"match_started","queue forgets a finished encounter: {v}");}
+        // /me/last-voided: 401 anon, none after a normal (surrender) result, voided with reason after an annulment, isolated per user
+        assert!(http(addr,"/me/last-voided",None).await.starts_with("HTTP/1.1 401"));
+        let lv=|c:&String|{let c=c.clone();async move{js(http(addr,"/me/last-voided",Some(&c)).await.split_once("\r\n\r\n").unwrap().1)}};
+        assert_eq!(lv(&ca).await["state"],"none");
+        sqlx::query("UPDATE lab_matches SET state='voided',outcome='{\"voided\":true,\"reason\":\"server_restart_nobody_returned\"}'::jsonb,voided_at=now() WHERE id=$1").bind(&mid).execute(&pool).await.unwrap();
+        let v=lv(&ca).await; assert_eq!((v["state"].as_str(),v["reason"].as_str()),(Some("voided"),Some("server_restart_nobody_returned")));
+        assert_eq!(lv(&cb).await["state"],"voided");
+        sqlx::query("UPDATE lab_matches SET voided_at=now()-interval '25 hours' WHERE id=$1").bind(&mid).execute(&pool).await.unwrap();
+        assert_eq!(lv(&ca).await["state"],"none","older than the (provisional) 24 h window");
         srv.abort();
         let _ = service.shutdown().await;
     }

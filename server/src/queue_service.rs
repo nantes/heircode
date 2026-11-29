@@ -88,6 +88,11 @@ impl QueueService {
         s.entries.push(Entry { user: user.into(), rating, joined_utc: now, last_seen_utc: now });
     }
     /// Cancel at any point, including after pair_found. The rival (if any) is told once and keeps searching.
+    /// The encounter is over (completed, surrendered or annulled): both players stop seeing MatchStarted and can search again.
+    pub fn match_ended(&self, match_id: &str) {
+        let mut s = self.inner.lock().unwrap();
+        s.started.retain(|_, id| id != match_id);
+    }
     pub fn leave(&self, user: &str) {
         let mut s = self.inner.lock().unwrap();
         s.dissolve(user);
