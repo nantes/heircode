@@ -25,3 +25,8 @@ Depends on AG's lifecycle work (do not implement in parallel):
 
 ## Proposed order once AG returns
 A) Review AG's lifecycle branch. B) Decide the settlement hook (apply_in_tx inside it). C) Identity binding and read-only display. D) Presence + timed pairing loop, local only. E) Human-vs-human encounter behind a flag. F) Disconnect state machine on top of AG's recovery model. No deploy until integration QA covers the whole path with a segregated test account.
+
+## Open product case (not decided): present player reloads while the rival is already absent
+
+Observed locally (demo timings: single window 8 s, both-absent episode 5 s). Sequence: rival closes the tab and their individual window starts; the present player reloads before that window ends; both are absent for a moment, so a both-absent episode starts; the present player returns, the rival does not; the episode ends in annulment (no winner, no rating change) instead of a surrender win for the player who stayed.
+This follows the accepted rule ("both absent: if both return it continues, otherwise annulled"). It is recorded for a later product proposal with short scenarios. No exception was implemented, because one could favour whoever left first. The exact order of events should be confirmed again before recommending anything.

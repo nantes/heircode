@@ -99,11 +99,8 @@ pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
         clear(sid);
         let game = st.matches.lock().unwrap().remove(sid);
         if let Some(g) = game {
-            // Notify first: revoking the sessions can close the sockets before the notice is delivered.
+            // No session revocation and no timed wait: the notice travels the ordinary outbound path, like a normal game over.
             for p in g.players.iter() { let _ = st.tx.send(crate::Envelope { sender_id: p.clone(), message: crate::GameMessage::ActionRejected { entity_id: "match".into(), code: if reason == RESTART { "MatchVoidedRestart".into() } else { "MatchVoided".into() } } }); }
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            #[cfg(any(test, feature = "local-hosted"))]
-            st.checkpoint.hosted_revoke_players(&g.players);
         }
         clear(sid);
     }

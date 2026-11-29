@@ -1715,6 +1715,7 @@ mod tests {
         // 2. restart, NOBODY RETURNS: effective clock = void window from when both were absent (not window + void window).
         let (svc, id, a, b) = ranked_setup(&url, &pool, true).await;
         let before = lives(&pool).await;
+        let mut rx = svc.state().tx.subscribe();
         let t0 = Instant::now();
         ms(1000).await;
         assert_eq!(match_state(&pool, &id).await, "active", "past the single window (700) but inside the episode (1500): no timer-order loser");
@@ -1723,6 +1724,12 @@ mod tests {
         let dt = dt.expect("annulled");
         assert!(dt >= Duration::from_millis(1400) && dt < Duration::from_millis(2300), "effective clock ~1500 ms, got {dt:?}");
         assert_voided_clean(&pool, &id, &a, &b, &before).await;
+        {
+            let mut told = std::collections::HashSet::new();
+            while let Ok(env) = rx.try_recv() { if let crate::GameMessage::ActionRejected { entity_id, code } = env.message { if entity_id == "match" && code == "MatchVoidedRestart" { told.insert(env.sender_id); } } }
+            assert!(told.contains(&a) && told.contains(&b), "both players get the annulment notice on the outbound channel, got {told:?}");
+            assert!(!svc.state().checkpoint.hosted_player_revoked(&a) && !svc.state().checkpoint.hosted_player_revoked(&b), "annulment does not revoke sessions, so the notice is not cut off");
+        }
         let marked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_matches WHERE id=$1 AND voided_at IS NOT NULL AND outcome->>'reason'='server_restart_nobody_returned')").bind(&id).fetch_one(&pool).await.unwrap();
         assert!(marked, "durable void record for whoever returns late");
         crate::ranked_presence::clear_all(); svc.shutdown().await; ms(50).await; crate::ranked_presence::clear_all();
