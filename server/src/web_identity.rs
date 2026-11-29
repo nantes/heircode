@@ -708,6 +708,9 @@ impl AccountSessionVerifier for Verifier{fn verify<'a>(&'a self,token:&'a str)->
 mod hosted_http_preparation_tests {
     use super::*;
     use crate::experimental_hosted_service::HostedService;
+    use futures_util::{SinkExt, StreamExt};
+    use crate::{Envelope, GameMessage};
+    use tokio_tungstenite::{connect_async, tungstenite::{client::IntoClientRequest, Message}};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     async fn http(addr:std::net::SocketAddr,path:&str,cookie:Option<&str>)->String {
         let mut stream=tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -787,6 +790,53 @@ mod hosted_http_preparation_tests {
         assert_eq!(sides, 2);
         let (sr, _) = post_http(addr, "/me/queue/ready", ok, Some(&ca), j, &squad(&alice)).await;
         assert_eq!(sr, 409, "a started pair cannot start again");
+        // Two real sockets, one per human, play the same encounter. No bot acts; only the turn owner can act.
+        let ws = |cookie: &str| { let mut r = format!("ws://{addr}/ws").into_client_request().unwrap(); r.headers_mut().insert("Origin", "https://meow.example".parse().unwrap()); r.headers_mut().insert("Cookie", cookie.parse().unwrap()); r };
+        let (mut wa, _) = connect_async(ws(&ca)).await.unwrap();
+        let (mut wb, _) = connect_async(ws(&cb)).await.unwrap();
+        async fn next_state_after(w: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin), min_tick: i64) -> crate::skills::GameState {
+            for _ in 0..12 {
+                let t = tokio::time::timeout(Duration::from_secs(3), w.next()).await.expect("ws timeout").unwrap().unwrap().into_text().unwrap();
+                let e: Envelope = serde_json::from_str(&t).unwrap();
+                if let GameMessage::GameState(g) = e.message { if g.tick as i64 >= min_tick { return g; } }
+            }
+            panic!("no GameState")
+        }
+        for (w, who) in [(&mut wa, &alice), (&mut wb, &bob)] {
+            w.send(Message::Text(serde_json::to_string(&Envelope { sender_id: who.clone(), message: GameMessage::LabInspect }).unwrap())).await.unwrap();
+        }
+        let ga = next_state_after(&mut wa, 0).await; let gb = next_state_after(&mut wb, 0).await;
+        assert_eq!((ga.tick, ga.current_team_id.clone()), (gb.tick, gb.current_team_id.clone()), "both humans see the same state");
+        let owner = ga.teams.iter().find(|t| t.id == ga.current_team_id).unwrap().player_id.clone();
+        let other = if owner == alice { bob.clone() } else { alice.clone() };
+        let act = |who: &String, tick: u64, ent: &String| Envelope { sender_id: who.clone(), message: GameMessage::TurnAction { match_id: mid.clone(), expected_tick: tick, action: crate::messages::Action { entity_id: ent.clone(), action_type: crate::messages::ActionType::EndTurn } } };
+        // the player who does not own the turn is rejected
+        {
+            let w = if other == alice { &mut wa } else { &mut wb };
+            w.send(Message::Text(serde_json::to_string(&act(&other, ga.tick, &ga.current_turn)).unwrap())).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let live = service.state().matches.lock().unwrap()[&mid].state.clone();
+            assert_eq!((live.tick, live.current_team_id.clone()), (ga.tick, ga.current_team_id.clone()), "a non-owner action must change nothing");
+        }
+        // the owner acts: state advances for both sockets
+        {
+            let w = if owner == alice { &mut wa } else { &mut wb };
+            w.send(Message::Text(serde_json::to_string(&act(&owner, ga.tick, &ga.current_turn)).unwrap())).await.unwrap();
+        }
+        let na = next_state_after(&mut wa, ga.tick as i64 + 1).await;
+        let nb = next_state_after(&mut wb, ga.tick as i64 + 1).await;
+        assert!(na.tick > ga.tick && na.tick == nb.tick, "both sockets see the advance");
+        assert_ne!(na.current_team_id, ga.current_team_id, "the turn passed to the other human");
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        let live = service.state().matches.lock().unwrap()[&mid].state.tick;
+        assert_eq!(live, na.tick, "no bot moved on its own");
+        // and now the other human acts
+        {
+            let w = if other == alice { &mut wa } else { &mut wb };
+            w.send(Message::Text(serde_json::to_string(&act(&other, na.tick, &na.current_turn)).unwrap())).await.unwrap();
+        }
+        let (n2a, n2b) = (next_state_after(&mut wa, na.tick as i64 + 1).await, next_state_after(&mut wb, na.tick as i64 + 1).await);
+        assert!(n2a.tick > na.tick && n2a.tick == n2b.tick);
         srv.abort();
         let _ = service.shutdown().await;
     }
