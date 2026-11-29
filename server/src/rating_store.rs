@@ -1,7 +1,7 @@
 //! Experimental persistence and read-only display for the per-user rating (Unit B). Not wired: nothing in play,
 //! startup or routes calls it, and no migration runs unless a caller invokes `migrate`. Time comes from the caller.
 #![allow(dead_code)]
-use crate::rating::{band, project, provisional_text, Band, Glicko2, RatingConfig, StoredRating};
+use crate::rating::{band, glicko2_update, project, provisional_text, Band, GameResult, Glicko2, RatingConfig, StoredRating};
 use sqlx::PgPool;
 
 pub const MIGRATION: &str = "CREATE TABLE IF NOT EXISTS user_ratings (\
@@ -69,6 +69,45 @@ where F: FnOnce(&PersistedRating) -> PersistedRating {
     let out = apply_in_tx(&mut tx, user_id, match_id, initial, f).await?;
     tx.commit().await?;
     Ok(out)
+}
+
+/// Outcome of a two-player rated match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairResult<'a> { Winner(&'a str), Draw }
+
+/// Exactly-once rating settlement for both players of one match, inside the caller's transaction (lab::finalize owns it).
+/// Rows are locked in sorted player order (no cross-writer deadlock). The two applied markers are written together, so a
+/// replay sees both or none. Both updates start from the pre-match, decay-projected state of each player, so neither side
+/// is computed from the other's new value. The match clock resets the absence grace for both. `now` is UTC seconds.
+pub async fn settle_pair_in_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, match_id: &str, a: &str, b: &str, result: PairResult<'_>, now: i64, cfg: &RatingConfig) -> Result<Applied, sqlx::Error> {
+    if a == b { return Err(sqlx::Error::Protocol("rating pair needs two different players".into())); }
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    let init = unrated(now, cfg);
+    for u in [lo, hi] {
+        sqlx::query("INSERT INTO user_ratings (user_id, visible, rd, sigma, last_valid_match_utc, version) VALUES ($1,$2,$3,0.06,$4,0) ON CONFLICT (user_id) DO NOTHING")
+            .bind(u).bind(init.visible).bind(init.rd).bind(init.last_valid_match_utc).execute(&mut **tx).await?;
+    }
+    let mut cur = Vec::new();
+    for u in [lo, hi] {
+        let (visible, rd, sigma, last, version): (f64, f64, f64, i64, i64) = sqlx::query_as("SELECT visible, rd, sigma, last_valid_match_utc, version FROM user_ratings WHERE user_id = $1 FOR UPDATE")
+            .bind(u).fetch_one(&mut **tx).await?;
+        cur.push((StoredRating { visible, rd, last_valid_match_utc: last }, sigma, version));
+    }
+    let mut fresh = 0u64;
+    for u in [lo, hi] {
+        fresh += sqlx::query("INSERT INTO rating_applied_matches (user_id, match_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(u).bind(match_id).execute(&mut **tx).await?.rows_affected();
+    }
+    if fresh == 0 { return Ok(Applied::AlreadyApplied); }
+    if fresh != 2 { return Err(sqlx::Error::Protocol("partial rating marker for match".into())); }
+    let proj: Vec<Glicko2> = cur.iter().map(|(st, sg, _)| { let p = project(st, now, cfg); Glicko2 { rating: p.visible, rd: p.rd, sigma: *sg } }).collect();
+    let score = |me: &str| match result { PairResult::Draw => 0.5, PairResult::Winner(w) => if w == me { 1.0 } else { 0.0 } };
+    for (i, u) in [lo, hi].into_iter().enumerate() {
+        let opp = &proj[1 - i];
+        let next = glicko2_update(&proj[i], &[GameResult { opp_rating: opp.rating, opp_rd: opp.rd, score: score(u) }], 0.5);
+        sqlx::query("UPDATE user_ratings SET visible=$2, rd=$3, sigma=$4, last_valid_match_utc=$5, version=$6, updated_at=now() WHERE user_id=$1")
+            .bind(u).bind(next.rating).bind(next.rd).bind(next.sigma).bind(now).bind(cur[i].2 + 1).execute(&mut **tx).await?;
+    }
+    Ok(Applied::Applied)
 }
 
 /// What a player may see. Rounded visible rating, band, the explained provisional state, and the absence clock.

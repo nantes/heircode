@@ -26,6 +26,44 @@ mod integration_tests {
         let owner=state.teams[1].player_id.clone();let ids:Vec<_>=state.teams[1].entities.iter().map(|e|&e.id).collect();
         GameMessage::GameOver{winner_id:state.teams[0].player_id.clone(),score:0,surrender:Some(crate::messages::SurrenderOutcome{player_id:owner,survivors:state.entities.iter().filter(|e|ids.contains(&&e.id)&&e.hp>0).map(|e|e.id.clone()).collect(),casualties:state.entities.iter().filter(|e|ids.contains(&&e.id)&&e.hp<=0).map(|e|e.id.clone()).collect(),reward_penalty_pending_balance:true,roster_persisted:false})}
     }
+    /// Ranked settlement inside lab::finalize: exactly once, replay-safe, rolled back with the rest on failure, never for unflagged matches.
+    #[tokio::test]
+    #[ignore = "requires an isolated laboratory PostgreSQL fixture"]
+    async fn ranked_flag_settles_both_ratings_exactly_once_inside_finalize() {
+        let pool=sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+        sqlx::query("ALTER TABLE lab_matches ADD COLUMN IF NOT EXISTS ranked BOOLEAN NOT NULL DEFAULT FALSE").execute(&pool).await.unwrap();
+        crate::rating_store::migrate(&pool).await.unwrap();
+        let rating=|u:String|{let pool=pool.clone();async move{sqlx::query_as::<_,(f64,i64)>("SELECT visible,version FROM user_ratings WHERE user_id=$1").bind(u).fetch_optional(&pool).await.unwrap()}};
+        // 1. unflagged match: no rating rows at all
+        let (sid,mut state,_)=fixture(&pool,"unranked").await;
+        state.entities[3].hp=0;state.entities[4].hp=0;state.entities[5].hp=0;let result=receipt(&state);
+        let (w,l)=(state.teams[0].player_id.clone(),state.teams[1].player_id.clone());
+        finalize(&pool,&sid,&state,&result,false).await.unwrap();
+        assert!(rating(w.clone()).await.is_none()&&rating(l.clone()).await.is_none(),"unflagged match must not touch ratings");
+        // 2. flagged match, failure injected: nothing persists (ratings, markers, match state)
+        let (sid,mut state,_)=fixture(&pool,"ranked").await;
+        state.entities[3].hp=0;state.entities[4].hp=0;state.entities[5].hp=0;let result=receipt(&state);
+        let (w,l)=(state.teams[0].player_id.clone(),state.teams[1].player_id.clone());
+        sqlx::query("UPDATE lab_matches SET ranked=TRUE WHERE id=$1").bind(&sid).execute(&pool).await.unwrap();
+        assert!(finalize(&pool,&sid,&state,&result,true).await.is_err());
+        assert!(rating(w.clone()).await.is_none()&&rating(l.clone()).await.is_none(),"rollback must include the rating rows");
+        let markers:i64=sqlx::query_scalar("SELECT count(*) FROM rating_applied_matches WHERE match_id=$1").bind(&sid).fetch_one(&pool).await.unwrap();assert_eq!(markers,0);
+        // 3. real finalize, twice concurrently and once more later: one application, winner up, loser down, version 1
+        let (a,b)=tokio::join!(finalize(&pool,&sid,&state,&result,false),finalize(&pool,&sid,&state,&result,false));
+        a.unwrap();b.unwrap();finalize(&pool,&sid,&state,&result,false).await.unwrap();
+        let (rw,vw)=rating(w.clone()).await.unwrap();let (rl,vl)=rating(l.clone()).await.unwrap();
+        assert!(rw>1500.0&&rl<1500.0,"winner {rw} loser {rl}");assert_eq!((vw,vl),(1,1),"applied exactly once");
+        let markers:i64=sqlx::query_scalar("SELECT count(*) FROM rating_applied_matches WHERE match_id=$1").bind(&sid).fetch_one(&pool).await.unwrap();assert_eq!(markers,2);
+        // 4. flagged match with the rating schema absent fails closed (no half settlement)
+        let (sid2,mut st2,_)=fixture(&pool,"noschema").await;
+        st2.entities[3].hp=0;st2.entities[4].hp=0;st2.entities[5].hp=0;let r2=receipt(&st2);
+        sqlx::query("UPDATE lab_matches SET ranked=TRUE WHERE id=$1").bind(&sid2).execute(&pool).await.unwrap();
+        sqlx::query("ALTER TABLE rating_applied_matches RENAME TO rating_applied_matches_hold").execute(&pool).await.unwrap();
+        let err=finalize(&pool,&sid2,&st2,&r2,false).await;
+        sqlx::query("ALTER TABLE rating_applied_matches_hold RENAME TO rating_applied_matches").execute(&pool).await.unwrap();
+        assert!(err.is_err());
+        let status:String=sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&sid2).fetch_one(&pool).await.unwrap();assert_eq!(status,"active");
+    }
     #[tokio::test]
     #[ignore = "requires an isolated laboratory PostgreSQL fixture"]
     async fn skill_log_persists_through_finalize_and_is_reported() {
