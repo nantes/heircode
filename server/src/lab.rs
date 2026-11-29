@@ -116,7 +116,7 @@ async fn enroll_pair(state:&AppState,pair:(String,String,[Option<Vec<preparation
 pub async fn finalize(pool: &sqlx::PgPool, sid: &str, final_state: &GameState, message: &GameMessage, inject_failure: bool) -> Result<GameMessage,String> {
     let (winner_id,surrender,draw)=match message{GameMessage::GameOver{winner_id,surrender,..}=>(winner_id.as_str(),surrender.as_ref(),false),GameMessage::MatchDraw{score:0}=>("",None,true),_=>return Err("not a result".into())};
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    let row=sqlx::query("SELECT state,outcome,free_practice FROM lab_matches WHERE id=$1 FOR UPDATE").bind(sid).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let row=sqlx::query("SELECT state,outcome,COALESCE((to_jsonb(lab_matches)->>'free_practice')::boolean,false) AS free_practice FROM lab_matches WHERE id=$1 FOR UPDATE").bind(sid).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     let status:String=row.get("state");
     let free_practice:bool=row.get("free_practice");
     let mut receipt=message.clone();
@@ -191,18 +191,36 @@ pub async fn stage(pool:&sqlx::PgPool,sid:&str,state:&GameState,message:&GameMes
     tx.commit().await.map_err(|e|e.to_string())?;Ok(())
 }
 
+async fn finalize_pending_row(pool:&sqlx::PgPool,sid:&str,final_state:serde_json::Value,message:serde_json::Value)->Result<(),String>{
+    let state:GameState=serde_json::from_value(final_state).map_err(|e|e.to_string())?;
+    let message:GameMessage=serde_json::from_value(message).map_err(|e|e.to_string())?;
+    finalize(pool,sid,&state,&message,false).await?;
+    sqlx::query("UPDATE lab_pending_results SET effects_applied=TRUE WHERE match_id=$1").bind(sid).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(())
+}
+
 pub async fn recover(pool:&sqlx::PgPool)->Result<usize,String>{
     let rows=sqlx::query("SELECT match_id,final_state,message FROM lab_pending_results WHERE NOT effects_applied ORDER BY match_id").fetch_all(pool).await.map_err(|e|e.to_string())?;
     let mut count=0;
     for row in rows {
         let sid:String=row.get("match_id");
-        let state:GameState=serde_json::from_value(row.get("final_state")).map_err(|e|e.to_string())?;
-        let message:GameMessage=serde_json::from_value(row.get("message")).map_err(|e|e.to_string())?;
-        finalize(pool,&sid,&state,&message,false).await?;
-        sqlx::query("UPDATE lab_pending_results SET effects_applied=TRUE WHERE match_id=$1").bind(&sid).execute(pool).await.map_err(|e|e.to_string())?;
+        finalize_pending_row(pool,&sid,row.get("final_state"),row.get("message")).await?;
         count+=1;
     }
     Ok(count)
+}
+
+/// Settle a single pending terminal match if present in `lab_pending_results`.
+/// Returns `Ok(true)` if the match has a durable terminal decision (and must not be resumed as active).
+pub async fn recover_one(pool:&sqlx::PgPool,sid:&str)->Result<bool,String>{
+    let has_pending:bool=sqlx::query_scalar("SELECT to_regclass('public.lab_pending_results') IS NOT NULL").fetch_one(pool).await.map_err(|e|e.to_string())?;
+    if !has_pending{return Ok(false);}
+    let row=sqlx::query("SELECT final_state,message,effects_applied FROM lab_pending_results WHERE match_id=$1").bind(sid).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let Some(row)=row else{return Ok(false);};
+    if !row.get::<bool,_>("effects_applied"){
+        finalize_pending_row(pool,sid,row.get("final_state"),row.get("message")).await?;
+    }
+    Ok(true)
 }
 
 pub async fn inspect(pool:&sqlx::PgPool,player:&str)->Result<serde_json::Value,String>{
@@ -233,7 +251,7 @@ pub async fn inspect(pool:&sqlx::PgPool,player:&str)->Result<serde_json::Value,S
         report["last_units"]=comparison.into();
         if !final_state.skill_log.is_empty(){report["last_skill_events"]=serde_json::to_value(&final_state.skill_log).map_err(|_|"Invalid skill log")?;}
     }
-    if lab_equipment::enabled(){let chips=sqlx::query("SELECT c.id,c.class,c.destroyed,a.entity_id,a.ability FROM lab_class_chips c LEFT JOIN lab_chip_assignments a ON a.chip_id=c.id WHERE c.player_id=$1 ORDER BY c.id").bind(player).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;let history=sqlx::query("SELECT mc.entity_id,mc.chip_id,mc.ability,c.destroyed FROM lab_match_chips mc JOIN lab_class_chips c ON c.id=mc.chip_id WHERE mc.match_id=(SELECT m.id FROM lab_matches m JOIN lab_match_units u ON u.match_id=m.id WHERE u.player_id=$1 AND m.state='completed' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AND c.player_id=$1 ORDER BY mc.entity_id").bind(player).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;report["last_equipment"]=history.iter().map(|r|serde_json::json!({"entity_id":r.get::<i32,_>("entity_id"),"chip_id":r.get::<String,_>("chip_id"),"ability":r.get::<String,_>("ability"),"destroyed":r.get::<bool,_>("destroyed")})).collect::<Vec<_>>().into();report["equipment_mode"]=true.into();report["practice_available"]=(std::env::var("MEOW_LAB_PRACTICE_PLAYER").is_ok()&&std::env::var("MEOW_LOADOUT_EXPERIMENT").as_deref()==Ok("1")).into();report["chips"]=chips.iter().map(|r|serde_json::json!({"id":r.get::<String,_>("id"),"class":r.get::<String,_>("class"),"destroyed":r.get::<bool,_>("destroyed"),"entity_id":r.get::<Option<i32>,_>("entity_id"),"ability":r.get::<Option<String>,_>("ability")})).collect::<Vec<_>>().into();}
+    if lab_equipment::enabled(){let chips=sqlx::query("SELECT c.id,c.class,c.destroyed,a.entity_id,a.ability FROM lab_class_chips c LEFT JOIN lab_chip_assignments a ON a.chip_id=c.id WHERE c.player_id=$1 ORDER BY c.id").bind(player).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;let history=sqlx::query("SELECT mc.entity_id,mc.chip_id,mc.ability,c.destroyed FROM lab_match_chips mc JOIN lab_class_chips c ON c.id=mc.chip_id WHERE mc.match_id=(SELECT m.id FROM lab_matches m JOIN lab_match_units u ON u.match_id=m.id WHERE u.player_id=$1 AND m.state='completed' AND NOT COALESCE((to_jsonb(m)->>'free_practice')::boolean,false) ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AND c.player_id=$1 ORDER BY mc.entity_id").bind(player).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;report["last_equipment"]=history.iter().map(|r|serde_json::json!({"entity_id":r.get::<i32,_>("entity_id"),"chip_id":r.get::<String,_>("chip_id"),"ability":r.get::<String,_>("ability"),"destroyed":r.get::<bool,_>("destroyed")})).collect::<Vec<_>>().into();report["equipment_mode"]=true.into();report["practice_available"]=(std::env::var("MEOW_LAB_PRACTICE_PLAYER").is_ok()&&std::env::var("MEOW_LOADOUT_EXPERIMENT").as_deref()==Ok("1")).into();report["chips"]=chips.iter().map(|r|serde_json::json!({"id":r.get::<String,_>("id"),"class":r.get::<String,_>("class"),"destroyed":r.get::<bool,_>("destroyed"),"entity_id":r.get::<Option<i32>,_>("entity_id"),"ability":r.get::<Option<String>,_>("ability")})).collect::<Vec<_>>().into();}
     if let Some(units)=report["units"].as_array_mut(){for (u,row) in units.iter_mut().zip(rows.iter()){let g=crate::genetics::CombatGenes::new(row.get::<f64,_>("hp_gen")as i32,row.get("speed_gen"),row.get("power_gen"),row.get("energy_gen"),row.get("hp_gen"));u["combat_ap"]=g.max_ap.into();u["power_percent"]=g.power_percent.into();u["move_range"]=g.move_range.into();u["genes"]=serde_json::to_value(g).unwrap();}}
     if let Some(club)=crate::club::snapshot(&mut tx,player).await?{if let Some(units)=report["units"].as_array_mut(){for u in units{if let Some(life)=club.units.iter().find(|l|Some(l.id as i64)==u["id"].as_i64()){if let Some(hp)=u["combat_hp"].as_i64(){u["combat_hp"]=life.hp(hp as i32,club.day).into();}}}}report["club"]=serde_json::to_value(club).unwrap();}
     tx.commit().await.map_err(|e|e.to_string())?;

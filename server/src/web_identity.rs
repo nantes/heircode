@@ -147,6 +147,17 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
         State(state): State<Arc<crate::AppState>>,
         Extension(player): Extension<VerifiedPlayer>,
     ) -> Response {
+        #[cfg(any(test,feature="local-hosted"))]
+        if state.checkpoint.is_hosted_writer() {
+            let (adm, _) = crate::existing_match_admission::inspect_with_reason(&state, &player).await;
+            if matches!(
+                adm,
+                crate::existing_match_admission::Admission::OtherInstance
+                    | crate::existing_match_admission::Admission::Unavailable
+            ) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
         ws.max_message_size(64 * 1024).max_frame_size(64 * 1024).on_upgrade(|socket| crate::handle_socket(socket, state, Some(player))).into_response()
     }
     async fn roster(State(state): State<Arc<crate::AppState>>, Extension(player): Extension<VerifiedPlayer>) -> Response {

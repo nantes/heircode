@@ -34,6 +34,14 @@ impl WriterRegistry{
   }
  }
  pub async fn claim(&self,pool:&PgPool,id:&str)->Result<bool,sqlx::Error>{let lease=acquire(pool,id,&self.owner).await?;if let Some(lease)=lease{self.leases.lock().unwrap().insert(id.into(),lease);Ok(true)}else{Ok(false)}}
+ pub async fn reclaim_own_untracked(&self,pool:&PgPool,id:&str)->Result<Option<MatchLease>,sqlx::Error>{
+  if self.leases.lock().unwrap().contains_key(id){return Ok(None);}
+  let row=sqlx::query("SELECT token FROM meow_writer_leases WHERE match_id=$1 AND owner=$2 AND expires_at>clock_timestamp()").bind(id).bind(&self.owner).fetch_optional(pool).await?;
+  let Some(row)=row else{return Ok(None);};
+  let lease=MatchLease{match_id:id.into(),owner:self.owner.clone(),token:row.get("token")};
+  self.leases.lock().unwrap().insert(id.into(),lease.clone());
+  Ok(Some(lease))
+ }
  pub async fn renew_all(&self,pool:&PgPool)->Result<Vec<String>,sqlx::Error>{let current=self.leases.lock().unwrap().clone();let mut lost=Vec::new();for(id,lease)in current{if !renew(pool,&lease).await?{let mut leases=self.leases.lock().unwrap();if leases.get(&id).is_some_and(|current|current.token==lease.token&&current.owner==lease.owner){leases.remove(&id);lost.push(id);}}}Ok(lost)}
  pub async fn route(&self,pool:&PgPool,id:&str)->Result<Option<MatchLease>,sqlx::Error>{let lease=self.leases.lock().unwrap().get(id).cloned();let Some(lease)=lease else{return Ok(None)};let live=guard_read(pool,&lease).await?;if live{Ok(Some(lease))}else{let mut leases=self.leases.lock().unwrap();if leases.get(id).is_some_and(|current|current.token==lease.token&&current.owner==lease.owner){leases.remove(id);}Ok(None)}}
 }

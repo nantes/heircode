@@ -56,8 +56,21 @@ async fn adopt_orphans(state: &Arc<AppState>, registry: &WriterRegistry, pool: &
     };
     for id in ids {
         if state.matches.lock().unwrap().contains_key(&id) || registry.token(&id).is_some() { continue; }
+        if crate::lab::enabled()
+            && matches!(tokio::time::timeout(DB_DEADLINE, crate::lab::recover_one(pool, &id)).await, Ok(Ok(true)))
+        {
+            continue;
+        }
         let outcome = tokio::time::timeout(DB_DEADLINE, async {
-            if !registry.claim(pool, &id).await.map_err(|e| e.to_string())? { return Ok::<bool, String>(false); }
+            if !registry.claim(pool, &id).await.map_err(|e| e.to_string())?
+                && registry.reclaim_own_untracked(pool, &id).await.map_err(|e| e.to_string())?.is_none()
+            {
+                return Ok::<bool, String>(false);
+            }
+            if crate::lab::enabled() && crate::lab::recover_one(pool, &id).await? {
+                registry.release_one(pool, &id).await;
+                return Ok::<bool, String>(false);
+            }
             let mut restored = crate::match_checkpoint::read_restored(pool, state, Some(&id)).await?;
             let game = restored.remove(&id).ok_or("Match is no longer active")?;
             registry.allow_players(&game.players);
@@ -124,7 +137,15 @@ impl HostedService {
                 if pending.is_empty() || std::time::Instant::now() >= claim_deadline { break; }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
+            if has_pending && crate::lab::enabled() {
+                crate::lab::recover(&pool).await?;
+            }
             crate::match_checkpoint::restore(&pool, &state).await?;
+            for lease in registry.tokens() {
+                if !state.matches.lock().unwrap().contains_key(&lease.match_id) {
+                    registry.release_one(&pool, &lease.match_id).await;
+                }
+            }
             Ok::<(), String>(())
         }).await.map_err(|_| "Hosted restore deadline exceeded".to_string()).and_then(|result| result);
         if let Err(error) = startup {
@@ -209,7 +230,18 @@ impl HostedService {
     #[cfg(test)]
     pub(crate) fn registry_has_token(&self, id: &str) -> bool { self.registry.token(id).is_some() }
     #[cfg(test)]
+    pub(crate) fn registry_arc(&self) -> Arc<WriterRegistry> { self.registry.clone() }
+    #[cfg(test)]
     pub(crate) async fn release_match(&self, id: &str) { self.registry.release_one(&self.pool, id).await; }
+    #[cfg(test)]
+    pub(crate) async fn run_renewal_and_adoption_once(&self) -> Result<Vec<String>, String> {
+        let _coordination = self.recovery.lock().await;
+        let lost = renew_or_stop(&self.state, &self.registry, &self.pool).await?;
+        if !self.state.checkpoint.writes_blocked() {
+            adopt_orphans(&self.state, &self.registry, &self.pool).await;
+        }
+        Ok(lost)
+    }
 
     pub fn router(&self, sessions: crate::web_identity::SessionRegistry) -> axum::Router {
         crate::web_identity::scoped_router(
@@ -226,8 +258,20 @@ impl HostedService {
         let _recovery=self.recovery.lock().await;
         if self.state.checkpoint.writes_blocked(){return Err("Instance failed closed; restart required".into());}
         if self.state.matches.lock().unwrap().contains_key(id){return Ok(true);}
+        if crate::lab::enabled()
+            && tokio::time::timeout(DB_DEADLINE, crate::lab::recover_one(&self.pool, id))
+                .await
+                .map_err(|_| "Match recovery deadline exceeded".to_string())
+                .and_then(|r| r)?
+        {
+            return Ok(false);
+        }
         let result=tokio::time::timeout(DB_DEADLINE,async{
             if !self.registry.claim(&self.pool,id).await.map_err(|e|e.to_string())?{return Ok(false);}
+            if crate::lab::enabled() && crate::lab::recover_one(&self.pool, id).await? {
+                self.registry.release_one(&self.pool, id).await;
+                return Ok(false);
+            }
             let mut restored=crate::match_checkpoint::read_restored(&self.pool,&self.state,Some(id)).await?;
             let game=restored.remove(id).ok_or("Match is no longer active")?;
             self.registry.allow_players(&game.players);

@@ -101,7 +101,7 @@ pub async fn run() {
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.expect("Private bind failed");
     tracing::info!("PRIVATE_HOSTED_READY origin={} bind={}", cfg.origin, cfg.bind);
     let state = service.state().clone();
-    axum::serve(listener, router).with_graceful_shutdown(async move { let _ = tokio::signal::ctrl_c().await; state.checkpoint.block_writes(); }).await.expect("Private server failed");
+    axum::serve(listener, router).with_graceful_shutdown(async move { let _ = tokio::signal::ctrl_c().await; state.checkpoint.block_writes(); state.matches.lock().unwrap().clear(); }).await.expect("Private server failed");
     service.shutdown().await;
 }
 

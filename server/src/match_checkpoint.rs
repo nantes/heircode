@@ -26,11 +26,12 @@ impl CheckpointStore{
  #[cfg(any(test,feature="local-hosted"))]pub fn leased_database(url:String,lease:crate::experimental_match_lease::MatchLease)->Self{Self{backend:CheckpointBackend::LeasedDatabase(url,lease),failed:std::sync::atomic::AtomicBool::new(false)}}
  pub fn database(url:String)->Self{Self{backend:CheckpointBackend::Database(url),failed:std::sync::atomic::AtomicBool::new(false)}}
  #[cfg(test)]pub fn memory_fixture()->Self{Self{backend:CheckpointBackend::Memory(Mutex::new(HashMap::new())),failed:std::sync::atomic::AtomicBool::new(false)}}
- #[cfg(test)]fn not_committed_fixture()->Self{Self{backend:CheckpointBackend::NotCommitted,failed:std::sync::atomic::AtomicBool::new(false)}}
+ #[cfg(test)]pub(crate) fn not_committed_fixture()->Self{Self{backend:CheckpointBackend::NotCommitted,failed:std::sync::atomic::AtomicBool::new(false)}}
  #[cfg(test)]fn unavailable_fixture()->Self{Self{backend:CheckpointBackend::Unavailable,failed:std::sync::atomic::AtomicBool::new(false)}}
  #[cfg(any(test,feature="local-hosted"))]pub fn hosted_player_epoch(&self,player:&str)->u64{if let CheckpointBackend::HostedDatabase(_,registry)=&self.backend{return registry.player_epoch(player);}0}
  #[cfg(any(test,feature="local-hosted"))]pub fn hosted_player_revoked(&self,player:&str)->bool{matches!(&self.backend,CheckpointBackend::HostedDatabase(_,registry) if registry.player_revoked(player))}
  #[cfg(any(test,feature="local-hosted"))]pub fn hosted_revoke_players(&self,players:&[String]){if let CheckpointBackend::HostedDatabase(_,registry)=&self.backend{registry.revoke_players(players);}}
+ #[cfg(any(test,feature="local-hosted"))]pub fn hosted_forget_match(&self,id:&str){if let CheckpointBackend::HostedDatabase(_,registry)=&self.backend{registry.forget(id);}}
  #[cfg(any(test,feature="local-hosted"))]pub async fn hosted_route(&self,pool:&sqlx::PgPool,id:&str)->bool{if let CheckpointBackend::HostedDatabase(_,registry)=&self.backend{return tokio::time::timeout(std::time::Duration::from_secs(2),registry.route(pool,id)).await.ok().and_then(Result::ok).flatten().is_some();}true}
  #[cfg(any(test,feature="local-hosted"))]pub fn is_hosted_writer(&self)->bool{matches!(&self.backend,CheckpointBackend::HostedDatabase(..))}
  #[cfg(any(test,feature="local-hosted"))]pub fn hosted_writer_registry(&self)->Option<Arc<crate::experimental_match_lease::WriterRegistry>>{if let CheckpointBackend::HostedDatabase(_,registry)=&self.backend{return Some(registry.clone());}None}
@@ -42,7 +43,7 @@ impl CheckpointStore{
  #[cfg(any(test,feature="local-hosted"))]let lease=match &self.backend{CheckpointBackend::LeasedDatabase(_,lease)=>Some(lease.clone()),CheckpointBackend::HostedDatabase(_,registry)=>Some(registry.token(sid).ok_or(CheckpointError::OwnershipLost)?),_=>None};
  let sid=sid.to_string();let game=game.clone();let terminal=terminal.cloned();let url=match &self.backend{CheckpointBackend::Database(url)=>url.clone(),#[cfg(any(test,feature="local-hosted"))]CheckpointBackend::HostedDatabase(url,_)=>url.clone(),#[cfg(any(test,feature="local-hosted"))]CheckpointBackend::LeasedDatabase(url,_)=>url.clone(),#[cfg(test)]CheckpointBackend::Memory(rows)=>{let mut rows=rows.lock().map_err(|_|"Fixture checkpoint lock poisoned")?;if let Some((old,old_terminal))=rows.get(&sid){validate_checkpoint_update(old,&game)?;if let Some(old_terminal)=old_terminal{if old.state.tick!=game.state.tick{return Err("Checkpoint already terminal".into());}validate_terminal_update(old_terminal,terminal.as_ref())?;}}rows.insert(sid,(game,terminal));return Ok(())},#[cfg(test)]CheckpointBackend::Unavailable=>return Err("Injected checkpoint failure".into()),#[cfg(test)]CheckpointBackend::NotCommitted=>return Err(CheckpointError::NotCommitted("Injected deadline before commit".into()))};
  let committing=Arc::new(std::sync::atomic::AtomicBool::new(false));let committing_inner=committing.clone();
- std::thread::spawn(move||{tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e|e.to_string())?.block_on(async move{tokio::time::timeout(CHECKPOINT_DEADLINE,async move{
+ std::thread::spawn(move||{tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e|e.to_string())?.block_on(async move{let pool=tokio::time::timeout(CHECKPOINT_DEADLINE,async move{
  use sqlx::Row;
  let pool=sqlx::PgPool::connect(&url).await.map_err(|e|e.to_string())?;let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
  #[cfg(any(test,feature="local-hosted"))]if let Some(lease)=lease{if lease.match_id!=sid||!crate::experimental_match_lease::guard(&mut tx,&lease).await.map_err(|e|e.to_string())?{return Err(CheckpointError::OwnershipLost);}}
@@ -52,7 +53,7 @@ impl CheckpointStore{
  if let Some(saved)=saved{if prior.state.tick!=game.state.tick{return Err("Checkpoint already terminal".into());}let saved:GameMessage=serde_json::from_value(saved.get("message")).map_err(|e|e.to_string())?;validate_terminal_update(&saved,terminal.as_ref())?;}
  sqlx::query("UPDATE lab_checkpoints SET payload=$2 WHERE match_id=$1").bind(&sid).bind(serde_json::to_value(&game).unwrap()).execute(&mut *tx).await.map_err(|e|e.to_string()).and_then(|r|if r.rows_affected()==1{Ok(())}else{Err("Missing checkpoint row".into())})?;
  if let Some(message)=terminal{sqlx::query("INSERT INTO lab_pending_results(match_id,final_state,message)VALUES($1,$2,$3) ON CONFLICT(match_id) DO NOTHING").bind(&sid).bind(serde_json::to_value(&game.state).unwrap()).bind(serde_json::to_value(message).unwrap()).execute(&mut *tx).await.map_err(|e|e.to_string())?;}
- committing_inner.store(true,std::sync::atomic::Ordering::SeqCst);tx.commit().await.map_err(|e|e.to_string())?;pool.close().await;Ok(())}).await.map_err(|_|deadline_error(committing.load(std::sync::atomic::Ordering::SeqCst)))?})}).join().map_err(|_|CheckpointError::Unavailable("Checkpoint worker failed".to_string()))?
+ committing_inner.store(true,std::sync::atomic::Ordering::SeqCst);tx.commit().await.map_err(|e|e.to_string())?;Ok::<sqlx::PgPool,CheckpointError>(pool)}).await.map_err(|_|deadline_error(committing.load(std::sync::atomic::Ordering::SeqCst)))??;let _=tokio::time::timeout(std::time::Duration::from_millis(500),pool.close()).await;Ok(())})}).join().map_err(|_|CheckpointError::Unavailable("Checkpoint worker failed".to_string()))?
 }
 
 }
@@ -99,9 +100,15 @@ pub(crate) fn validate_restored_match(game:&Match)->Result<(),String>{
 pub(crate) async fn migrate(pool:&sqlx::PgPool)->Result<(),String>{
  sqlx::query("CREATE TABLE IF NOT EXISTS lab_checkpoints(match_id TEXT PRIMARY KEY REFERENCES lab_matches(id),payload JSONB NOT NULL)").execute(pool).await.map_err(|e|e.to_string())?;Ok(())
 }
-pub(crate) async fn read_restored(pool:&sqlx::PgPool,state:&Arc<AppState>,only:Option<&str>)->Result<HashMap<String,Match>,String>{
+pub(crate) async fn read_restored(pool:&sqlx::PgPool,state:&AppState,only:Option<&str>)->Result<HashMap<String,Match>,String>{
  use sqlx::Row;
- let rows=sqlx::query("SELECT m.id,c.payload FROM lab_matches m LEFT JOIN lab_checkpoints c ON c.match_id=m.id WHERE m.state='active' AND ($1::text IS NULL OR m.id=$1)").bind(only).fetch_all(pool).await.map_err(|e|e.to_string())?;
+ let has_pending:bool=sqlx::query_scalar("SELECT to_regclass('public.lab_pending_results') IS NOT NULL").fetch_one(pool).await.map_err(|e|e.to_string())?;
+ let sql=if has_pending{
+  "SELECT m.id,c.payload FROM lab_matches m LEFT JOIN lab_checkpoints c ON c.match_id=m.id WHERE m.state='active' AND NOT EXISTS(SELECT 1 FROM lab_pending_results p WHERE p.match_id=m.id) AND ($1::text IS NULL OR m.id=$1)"
+ }else{
+  "SELECT m.id,c.payload FROM lab_matches m LEFT JOIN lab_checkpoints c ON c.match_id=m.id WHERE m.state='active' AND ($1::text IS NULL OR m.id=$1)"
+ };
+ let rows=sqlx::query(sql).bind(only).fetch_all(pool).await.map_err(|e|e.to_string())?;
  let mut restored=HashMap::new();
  for row in rows{let sid:String=row.get("id");#[cfg(any(test,feature="local-hosted"))]if let CheckpointBackend::HostedDatabase(_,registry)=&state.checkpoint.backend{if registry.route(pool,&sid).await.map_err(|e|e.to_string())?.is_none(){continue;}}let payload:Option<serde_json::Value>=row.get("payload");let saved:Match=serde_json::from_value(payload.ok_or("Active match has no checkpoint; data preserved")?).map_err(|e|e.to_string())?;
  validate_restored_match(&saved)?;

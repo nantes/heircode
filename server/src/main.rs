@@ -368,7 +368,11 @@ impl AppState {
             loop {
                 match lab::stage(&pool,&sid,&final_state,&message).await {
                     Ok(())=>break,
-                    Err(e)=>{tracing::error!("Lab decision not durable yet: {}",e);tokio::time::sleep(std::time::Duration::from_secs(2)).await;}
+                    Err(e)=>{
+                        tracing::error!("Lab decision not durable yet: {}",e);
+                        if pool.is_closed() { tracing::warn!("Stopping lab::stage retry for {}: pool closed", sid); return; }
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
                 }
             }
             // Explicit lab-only crash-test boundary. Never used outside opt-in lab.
@@ -393,7 +397,24 @@ impl AppState {
                         }
                         let _=tx.send(Envelope {sender_id:sid,message:receipt}); break;
                     },
-                    Err(e) => {tracing::error!("Laboratory result pending, not acknowledged: {}",e);tokio::time::sleep(std::time::Duration::from_secs(2)).await;}
+                    Err(e) => {
+                        tracing::error!("Laboratory result pending, not acknowledged: {}",e);
+                        if pool.is_closed() { tracing::warn!("Stopping lab::finalize retry for {}: pool closed", sid); break; }
+                        let deterministic = e.contains("conflicting finalization")
+                            || e.contains("not a result")
+                            || e.contains("unit snapshot mismatch")
+                            || e.contains("invalid participants")
+                            || e.contains("unit already dead");
+                        if deterministic {
+                            tracing::error!("Stopping permanent finalize error for {}: {}", sid, e);
+                            #[cfg(any(test,feature="local-hosted"))]
+                            if let Some(registry) = &hosted_registry {
+                                registry.release_one(&pool, &sid).await;
+                            }
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
                 }
             }
         });
@@ -417,7 +438,7 @@ impl AppState {
         // Do not kill survivors, revive casualties, award currency or alter rankings.
         // Those integrations need a real roster link and an explicit balance policy.
         let result=GameMessage::GameOver { winner_id: winner.player_id.clone(), score: 0, surrender: Some(receipt) };
-        #[cfg(any(feature="portable-lab",feature="durable-matches"))]if let Err(error)=self.checkpoint.checkpoint_typed(session_id,game,Some(&result)){#[cfg(any(test,feature="local-hosted"))]if self.checkpoint.ownership_lost(&error){let players=game.players.clone();self.checkpoint.hosted_revoke_players(&players);matches.remove(session_id);return;}self.checkpoint.block_writes();self.reject_action(&envelope.sender_id,"surrender","CheckpointUnavailable");tracing::error!("Surrender checkpoint failed: {}",error);return;}
+        #[cfg(any(feature="portable-lab",feature="durable-matches"))]if let Err(error)=self.checkpoint.checkpoint_typed(session_id,game,Some(&result)){#[cfg(any(test,feature="local-hosted"))]if self.checkpoint.ownership_lost(&error){let players=game.players.clone();self.checkpoint.hosted_forget_match(session_id);self.checkpoint.hosted_revoke_players(&players);matches.remove(session_id);return;}if matches!(error,crate::match_checkpoint::CheckpointError::NotCommitted(_)){self.reject_action(&envelope.sender_id,"surrender","CheckpointUnavailable");tracing::warn!("Surrender checkpoint not committed, writes stay open: {}",error);return;}self.checkpoint.block_writes();self.reject_action(&envelope.sender_id,"surrender","CheckpointUnavailable");tracing::error!("Surrender checkpoint failed: {}",error);return;}
         let _=self.tx.send(Envelope{sender_id:session_id.into(),message:GameMessage::GameState(game.state.clone())});
         if lab::enabled() && session_id.starts_with("lab_") {self.publish_lab_result(session_id, game.state.clone(), result);} else {
             let _ = self.tx.send(Envelope { sender_id: session_id.into(), message: result });
@@ -661,7 +682,7 @@ impl AppState {
             };
 
             #[cfg(any(feature="portable-lab",feature="durable-matches"))]
-            {if let Err(error)=self.checkpoint.checkpoint_typed(session_id,current_match,if should_remove{Some(&game_over_msg.message)}else{None}){*current_match=before_match;#[cfg(any(test,feature="local-hosted"))]if self.checkpoint.ownership_lost(&error){tracing::warn!("Match ownership lost at checkpoint: players revoked and match removed from memory (match {})",session_id);let players=current_match.players.clone();self.checkpoint.hosted_revoke_players(&players);matches.remove(session_id);return;}if matches!(error,crate::match_checkpoint::CheckpointError::NotCommitted(_)){self.reject_action(&envelope.sender_id,&action.entity_id,"CheckpointUnavailable");tracing::warn!("Checkpoint not committed, action rejected, writes stay open: {}",error);return;}self.checkpoint.block_writes();self.reject_action(&envelope.sender_id,&action.entity_id,"CheckpointUnavailable");tracing::error!("Checkpoint failed: {}",error);return;}for event in durable_events{let _=self.tx.send(event);}if should_remove{let _=self.tx.send(Envelope{sender_id:session_id.into(),message:GameMessage::GameState(current_match.state.clone())});}}
+            {if let Err(error)=self.checkpoint.checkpoint_typed(session_id,current_match,if should_remove{Some(&game_over_msg.message)}else{None}){*current_match=before_match;#[cfg(any(test,feature="local-hosted"))]if self.checkpoint.ownership_lost(&error){tracing::warn!("Match ownership lost at checkpoint: players revoked and match removed from memory (match {})",session_id);let players=current_match.players.clone();self.checkpoint.hosted_forget_match(session_id);self.checkpoint.hosted_revoke_players(&players);matches.remove(session_id);return;}if matches!(error,crate::match_checkpoint::CheckpointError::NotCommitted(_)){self.reject_action(&envelope.sender_id,&action.entity_id,"CheckpointUnavailable");tracing::warn!("Checkpoint not committed, action rejected, writes stay open: {}",error);return;}self.checkpoint.block_writes();self.reject_action(&envelope.sender_id,&action.entity_id,"CheckpointUnavailable");tracing::error!("Checkpoint failed: {}",error);return;}for event in durable_events{let _=self.tx.send(event);}if should_remove{let _=self.tx.send(Envelope{sender_id:session_id.into(),message:GameMessage::GameState(current_match.state.clone())});}}
             // Ranking effects follow successful checkpoint confirmation, never precede it.
             if should_remove && !lab::enabled() && current_match.state.equipped_skills.is_empty() {
                 if let (Some(pool),GameMessage::GameOver{winner_id,score,..})=(self.pool.as_ref(),&game_over_msg.message){let pool=pool.clone();let winner_id=winner_id.clone();let score=*score;tokio::spawn(async move{let _=sqlx::query("INSERT INTO rankings (player_id,score,season)VALUES($1,$2,$3)").bind(winner_id).bind(score).bind(1).execute(&pool).await;});}
@@ -859,6 +880,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, verified: Option
                 }
                 Err(broadcast::error::RecvError::Lagged(count)) => {
                     tracing::warn!("Client lagged by {} messages", count);
+                    if verified_for_send.is_some() {
+                        break;
+                    }
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => {
@@ -1353,10 +1377,17 @@ async fn main(){if let Err(error)=portable_extraction::run().await{eprintln!("Me
 
 async fn portable_closed(){#[cfg(feature="portable-lab")]portable_lab::wait_closed().await;#[cfg(not(feature="portable-lab"))]std::future::pending::<()>().await;}
 
+#[allow(dead_code)]
+mod disconnect_policy;
+
 #[cfg(test)]
 mod club_integration_tests;
 
 #[cfg(test)]mod own_guard_regressions;
+
+#[cfg(test)]mod lifecycle_model;
+
+#[cfg(all(test, feature = "local-hosted"))]mod lifecycle_fault_tests;
 
 #[cfg(all(feature="local-hosted",any(feature="portable-lab",feature="portable-extraction")))]
 compile_error!("local-hosted and portable-lab are separate executable modes");

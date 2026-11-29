@@ -122,6 +122,21 @@ async fn start_practice_inner(
     start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, fail_before_publish, false).await
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_practice_with_faults(
+    state: &AppState,
+    player: &str,
+    expected_day: Option<i32>,
+    choices: Vec<preparation::TrialChoice>,
+    request_id: &str,
+    fail_before_commit: bool,
+    fail_before_publish: bool,
+    free_practice: bool,
+) -> StartOutcome {
+    start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, fail_before_publish, free_practice).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_practice_core(
     state: &AppState,
@@ -215,11 +230,21 @@ async fn start_practice_core(
         .await
         .map_err(|e| StartError::Unavailable(e.to_string()))?
         {
-            let mstate: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1")
-                .bind(&existing_match_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|e| StartError::Unavailable(e.to_string()))?;
+            let row = sqlx::query(
+                "SELECT state, COALESCE((to_jsonb(lab_matches)->>'free_practice')::boolean, false) AS fp FROM lab_matches WHERE id=$1",
+            )
+            .bind(&existing_match_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| StartError::Unavailable(e.to_string()))?;
+            let mstate: String = row.get("state");
+            let fp: bool = row.get("fp");
+            if fp != free_practice {
+                return Err(StartError::Conflict(
+                    "RequestModeMismatch",
+                    "Esa solicitud ya corresponde a otro modo de encuentro".into(),
+                ));
+            }
             tx.rollback()
                 .await
                 .map_err(|e| StartError::Unavailable(e.to_string()))?;
@@ -259,7 +284,39 @@ async fn start_practice_core(
                 .map_err(|e| StartError::Invalid("IneligibleUnit", e))?;
         }
 
-        let opponent = if let Some(c) = club_a.as_ref().filter(|c| c.competition.mode != "friendly") {
+        let opponent = if free_practice {
+            if let Some(op) = club_a.as_ref().and_then(|c| c.competition.opponent.clone()) {
+                op
+            } else if let Ok(op) = std::env::var("MEOW_LAB_PRACTICE_PLAYER") {
+                if op.trim().is_empty() {
+                    return Err(StartError::Invalid(
+                        "NoOpponent",
+                        "No hay rival de práctica configurado".into(),
+                    ));
+                }
+                op
+            } else if let Some(c) = club_a.as_ref().filter(|c| c.competition.mode != "friendly") {
+                let candidate = club::schedule_key(player, c);
+                let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_players WHERE id=$1)")
+                    .bind(&candidate)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| StartError::Unavailable(e.to_string()))?;
+                if exists {
+                    candidate
+                } else {
+                    return Err(StartError::Invalid(
+                        "NoOpponent",
+                        "No hay rival de práctica configurado".into(),
+                    ));
+                }
+            } else {
+                return Err(StartError::Invalid(
+                    "NoOpponent",
+                    "No hay rival de práctica configurado".into(),
+                ));
+            }
+        } else if let Some(c) = club_a.as_ref().filter(|c| c.competition.mode != "friendly") {
             club::scheduled_opponent_tx(&mut tx, player, c)
                 .await
                 .map_err(|e| StartError::Invalid("OpponentScheduleError", e))?
@@ -514,9 +571,10 @@ async fn start_practice_core(
             teams.push(team);
         }
 
-        let competitive_second = club_a
-            .as_ref()
-            .is_some_and(|c| c.competition.mode == "league" && c.competition.played % 2 == 1);
+        let competitive_second = !free_practice
+            && club_a
+                .as_ref()
+                .is_some_and(|c| c.competition.mode == "league" && c.competition.played % 2 == 1);
         let starting_team = if competitive_second { 1 } else { 0 };
         let turn = if std::env::var("MEOW_LAB_SCENARIO").as_deref() == Ok("fortress") && !competitive_second {
             teams[0].entities.get(1).unwrap_or(&teams[0].entities[0]).id.clone()
@@ -620,26 +678,51 @@ async fn start_practice_core(
                     error: "Esa solicitud ya corresponde a un encuentro terminado".into(),
                 };
             }
-            if tokio::time::timeout(Duration::from_secs(2), registry.route(pool, &match_id))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .is_some()
-                && state
+            let routed = tokio::time::timeout(Duration::from_secs(2), async {
+                if registry.route(pool, &match_id).await.ok().flatten().is_some() {
+                    return true;
+                }
+                registry
+                    .reclaim_own_untracked(pool, &match_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+            .await
+            .unwrap_or(false);
+            if routed {
+                let loaded_here = state
                     .matches
                     .lock()
                     .unwrap()
                     .get(&match_id)
-                    .is_some_and(|g| g.players.iter().any(|p| p == player))
-            {
-                StartOutcome::IdempotentReady {
-                    match_id,
-                    opponent_name: "Práctica con equipo guardado".into(),
+                    .is_some_and(|g| g.players.iter().any(|p| p == player));
+                if loaded_here {
+                    return StartOutcome::IdempotentReady {
+                        match_id,
+                        opponent_name: "Práctica con equipo guardado".into(),
+                    };
                 }
-            } else {
-                StartOutcome::OtherInstance { match_id }
+                if let Ok(Ok(mut restored)) = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    crate::match_checkpoint::read_restored(pool, state, Some(&match_id)),
+                )
+                .await
+                {
+                    if let Some(game) = restored.remove(&match_id) {
+                        if game.players.iter().any(|p| p == player) {
+                            registry.allow_players(&game.players);
+                            state.matches.lock().unwrap().insert(match_id.clone(), game);
+                            return StartOutcome::IdempotentReady {
+                                match_id,
+                                opponent_name: "Práctica con equipo guardado".into(),
+                            };
+                        }
+                    }
+                }
             }
+            StartOutcome::OtherInstance { match_id }
         }
         TxResult::Committed {
             sid,
