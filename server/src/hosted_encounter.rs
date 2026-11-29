@@ -27,6 +27,11 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
     // Consequence-free practice flag (never changes existing rows' meaning: default false).
+    // Rated human PvP flag (additive; default false keeps every existing row and path unchanged).
+    sqlx::query("ALTER TABLE lab_matches ADD COLUMN IF NOT EXISTS ranked BOOLEAN NOT NULL DEFAULT FALSE")
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("ALTER TABLE lab_matches ADD COLUMN IF NOT EXISTS free_practice BOOLEAN NOT NULL DEFAULT FALSE")
         .execute(pool)
         .await
@@ -95,7 +100,7 @@ pub(crate) async fn start_practice(
     choices: Vec<preparation::TrialChoice>,
     request_id: &str,
 ) -> StartOutcome {
-    start_practice_core(state, player, expected_day, choices, request_id, false, false, false).await
+    start_practice_core(state, player, expected_day, choices, request_id, false, false, false, None).await
 }
 
 /// Practice against the server-built rival with NO persistent consequences:
@@ -107,7 +112,27 @@ pub(crate) async fn start_free_practice(
     choices: Vec<preparation::TrialChoice>,
     request_id: &str,
 ) -> StartOutcome {
-    start_practice_core(state, player, expected_day, choices, request_id, false, false, true).await
+    start_practice_core(state, player, expected_day, choices, request_id, false, false, true, None).await
+}
+
+/// Ranked human-vs-human encounter creation (additive; the practice guard is untouched). Both sides pass their own validated
+/// choices, the match is flagged `ranked` (so `finalize` settles both ratings exactly once) and no bot controls either team.
+/// Local/isolated-DB unit: no queue wiring, no sockets for the second human, no disconnect policy yet.
+#[allow(dead_code)]
+pub(crate) async fn start_ranked_pair(
+    state: &AppState,
+    player: &str,
+    expected_day: Option<i32>,
+    choices: Vec<preparation::TrialChoice>,
+    request_id: &str,
+    rival: &str,
+    rival_choices: Vec<preparation::TrialChoice>,
+    fail_before_commit: bool,
+) -> StartOutcome {
+    if rival_choices.is_empty() || rival_choices.len() > 3 {
+        return StartOutcome::Invalid { code: "InvalidSquadSize".into(), error: "Elegí de uno a tres individuos disponibles".into() };
+    }
+    start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, false, false, Some((rival.to_string(), rival_choices))).await
 }
 
 async fn start_practice_inner(
@@ -119,7 +144,7 @@ async fn start_practice_inner(
     fail_before_commit: bool,
     fail_before_publish: bool,
 ) -> StartOutcome {
-    start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, fail_before_publish, false).await
+    start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, fail_before_publish, false, None).await
 }
 
 #[cfg(test)]
@@ -134,7 +159,7 @@ pub(crate) async fn start_practice_with_faults(
     fail_before_publish: bool,
     free_practice: bool,
 ) -> StartOutcome {
-    start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, fail_before_publish, free_practice).await
+    start_practice_core(state, player, expected_day, choices, request_id, fail_before_commit, fail_before_publish, free_practice, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,6 +172,7 @@ async fn start_practice_core(
     fail_before_commit: bool,
     fail_before_publish: bool,
     free_practice: bool,
+    ranked: Option<(String, Vec<preparation::TrialChoice>)>,
 ) -> StartOutcome {
     // Rollback guard: a previous server build settles a free match as a normal one.
     // With this switch on, no NEW free practice starts; active ones are untouched.
@@ -284,7 +310,9 @@ async fn start_practice_core(
                 .map_err(|e| StartError::Invalid("IneligibleUnit", e))?;
         }
 
-        let opponent = if free_practice {
+        let opponent = if let Some((r, _)) = ranked.as_ref() {
+            r.clone()
+        } else if free_practice {
             if let Some(op) = club_a.as_ref().and_then(|c| c.competition.opponent.clone()) {
                 op
             } else if let Ok(op) = std::env::var("MEOW_LAB_PRACTICE_PLAYER") {
@@ -351,7 +379,7 @@ async fn start_practice_core(
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| StartError::Unavailable(e.to_string()))?;
-        if has_accounts {
+        if has_accounts && ranked.is_none() {
             let is_participant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM meow_private_accounts WHERE owner_id=$1)",
             )
@@ -394,6 +422,16 @@ async fn start_practice_core(
             .await
             .map_err(StartError::Unavailable)?;
 
+        if let Some((_, rc)) = ranked.as_ref() {
+            let have: bool = sqlx::query_scalar("SELECT to_regclass('user_ratings') IS NOT NULL AND to_regclass('rating_applied_matches') IS NOT NULL")
+                .fetch_one(&mut *tx).await.map_err(|e| StartError::Unavailable(e.to_string()))?;
+            if !have {
+                return Err(StartError::Unavailable("Rating schema missing; ranked encounter refused".into()));
+            }
+            if let Some(c) = club_b.as_ref() {
+                club::validate_club(c, rc).map_err(|e| StartError::Invalid("IneligibleRivalUnit", e))?;
+            }
+        }
         // Lock eligible unlocked units for player and validate selection.
         let mut rows_a = sqlx::query(
             "SELECT e.id,e.shape_type,e.hp_gen,e.speed_gen,e.power_gen,e.energy_gen
@@ -443,7 +481,26 @@ async fn start_practice_core(
             .map_err(|e| StartError::Invalid("InvalidPreparation", format!("{e:?}")))?;
 
         // Lock eligible unlocked & equipped units for server-derived practice opponent.
-        let rows_b = sqlx::query(
+        let rows_b = if let Some((_, rc)) = ranked.as_ref() {
+            let mut rb = sqlx::query(
+                "SELECT e.id,e.shape_type,e.hp_gen,e.speed_gen,e.power_gen,e.energy_gen
+                 FROM lab_owned_units o JOIN entities e ON e.id=o.entity_id
+                 WHERE o.player_id=$1 AND o.life_state='alive' AND NOT e.is_retired
+                   AND NOT EXISTS(SELECT 1 FROM lab_unit_locks l WHERE l.entity_id=e.id)
+                 ORDER BY e.id FOR UPDATE OF o",
+            )
+            .bind(&opponent)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| StartError::Unavailable(e.to_string()))?;
+            if rc.iter().any(|c| !rb.iter().any(|r| r.get::<i32, _>("id").to_string() == c.individual_id)) {
+                return Err(StartError::Invalid("UnavailableRivalUnit", "Alguno de los individuos del rival no está disponible".into()));
+            }
+            rb.retain(|r| rc.iter().any(|c| c.individual_id == r.get::<i32, _>("id").to_string()));
+            rb.sort_by_key(|r| rc.iter().position(|c| c.individual_id == r.get::<i32, _>("id").to_string()).unwrap());
+            rb
+        } else {
+        sqlx::query(
             "SELECT e.id,e.shape_type,e.hp_gen,e.speed_gen,e.power_gen,e.energy_gen,a.ability
              FROM lab_owned_units o
              JOIN entities e ON e.id=o.entity_id
@@ -457,7 +514,8 @@ async fn start_practice_core(
         .bind(&opponent)
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| StartError::Unavailable(e.to_string()))?;
+        .map_err(|e| StartError::Unavailable(e.to_string()))?
+        };
 
         if rows_b.is_empty() {
             return Err(StartError::Invalid(
@@ -469,7 +527,24 @@ async fn start_practice_core(
         let mut choices_b = Vec::with_capacity(rows_b.len());
         let mut equipment = HashMap::new();
         equipment.extend(prepared_a.equipment());
-        for r in &rows_b {
+        if let Some((_, rc)) = ranked.as_ref() {
+            let mut roster_b = Vec::with_capacity(rows_b.len());
+            for r in &rows_b {
+                roster_b.push(preparation::AvailableIndividual {
+                    id: r.get::<i32, _>("id").to_string(),
+                    owner: opponent.clone(),
+                    shape: parse_shape(r.get::<String, _>("shape_type").as_str())?,
+                    alive: true,
+                    retired: false,
+                    locked: false,
+                });
+            }
+            let prepared_b = preparation::prepare(&opponent, &roster_b, rc.clone())
+                .map_err(|e| StartError::Invalid("InvalidRivalPreparation", format!("{e:?}")))?;
+            equipment.extend(prepared_b.equipment());
+            choices_b = rc.clone();
+        }
+        for r in rows_b.iter().filter(|_| ranked.is_none()) {
             let id = r.get::<i32, _>("id").to_string();
             let raw_ability: String = r.get("ability");
             let ability: SkillType = serde_json::from_str(&format!("\"{raw_ability}\""))
@@ -488,6 +563,13 @@ async fn start_practice_core(
             .execute(&mut *tx)
             .await
             .map_err(|e| StartError::Unavailable(e.to_string()))?;
+        if ranked.is_some() {
+            sqlx::query("UPDATE lab_matches SET ranked=TRUE WHERE id=$1")
+                .bind(&sid)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| StartError::Unavailable(format!("ranked column missing or not writable: {e}")))?;
+        }
 
         lab_equipment::snapshot(&mut tx, &sid, player, &choices)
             .await
@@ -572,6 +654,7 @@ async fn start_practice_core(
         }
 
         let competitive_second = !free_practice
+            && ranked.is_none()
             && club_a
                 .as_ref()
                 .is_some_and(|c| c.competition.mode == "league" && c.competition.played % 2 == 1);
@@ -598,7 +681,7 @@ async fn start_practice_core(
             initial.trial_walls = lab::friendly_walls();
         }
         let game = Match {
-            practice_player: Some(opponent.clone()),
+            practice_player: if ranked.is_some() { None } else { Some(opponent.clone()) },
             state: initial,
             players: vec![player.to_string(), opponent.clone()],
         };
@@ -1492,5 +1575,79 @@ mod tests {
         println!("CONTROL CHANGED TABLES: {}", changed.join(","));
         let _ = service.shutdown().await;
         let _ = pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated PG: ranked human-vs-human encounter creation"]
+    async fn ranked_pair_creation_is_atomic_idempotent_exclusive_and_settles_once() {
+        std::env::set_var("MEOW_LAB", "1");
+        std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
+        let (url, pool) = setup_isolated_db().await;
+        crate::rating_store::migrate(&pool).await.unwrap();
+        let pfx = format!("rk_{}", rand::random::<u32>());
+        let (a, b, c, d) = (format!("{pfx}_a"), format!("{pfx}_b"), format!("{pfx}_c"), format!("{pfx}_d"));
+        let mut units = std::collections::HashMap::new();
+        for p in [&a, &b, &c, &d] {
+            units.insert(p.clone(), seed_player(&pool, p, 2).await);
+            sqlx::query("INSERT INTO meow_private_accounts(account_id,owner_id) VALUES($1,$2)")
+                .bind(format!("acc_{p}")).bind(p).execute(&pool).await.unwrap();
+        }
+        let pick = |p: &String| vec![preparation::TrialChoice { individual_id: units[p][0].0.to_string(), ability: SkillType::FiloEstocada }];
+        let svc = HostedService::restore(url.clone()).await.unwrap();
+
+        // 0. the practice guard is intact: a real participant account is still refused as practice rival.
+        {
+            let mut cl = club::load(&pool, &a).await.unwrap().unwrap();
+            cl.competition.opponent = Some(b.clone());
+            sqlx::query("UPDATE meow_clubs SET payload=$2 WHERE player_id=$1").bind(&a).bind(serde_json::to_value(cl).unwrap()).execute(&pool).await.unwrap();
+            let r = start_free_practice(svc.state(), &a, Some(0), pick(&a), "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a").await;
+            assert!(matches!(r, StartOutcome::Invalid { ref code, .. } if code == "InvalidOpponent"), "guard must still refuse");
+        }
+        // 1. rollback: injected failure before commit leaves nothing for the pair
+        let r = start_ranked_pair(svc.state(), &c, Some(0), pick(&c), "1111111111111111", &d, pick(&d), true).await;
+        assert!(matches!(r, StartOutcome::Unavailable { .. }));
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_match_units WHERE player_id IN ($1,$2)").bind(&c).bind(&d).fetch_one(&pool).await.unwrap();
+        let l: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks l JOIN lab_owned_units o ON o.entity_id=l.entity_id WHERE o.player_id IN ($1,$2)").bind(&c).bind(&d).fetch_one(&pool).await.unwrap();
+        assert_eq!((n, l), (0, 0), "rollback must leave no units or locks");
+        // 2. create
+        let first = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "2222222222222222", &b, pick(&b), false).await;
+        let StartOutcome::Created { match_id, .. } = first else { panic!("ranked start failed") };
+        let ranked: bool = sqlx::query_scalar("SELECT ranked FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
+        assert!(ranked);
+        let sides: Vec<String> = sqlx::query_scalar("SELECT player_id FROM lab_match_units WHERE match_id=$1 ORDER BY player_id").bind(&match_id).fetch_all(&pool).await.unwrap();
+        let mut want = vec![a.clone(), b.clone()]; want.sort();
+        assert_eq!(sides, want, "both humans own units in the match");
+        {
+            let m = svc.state().matches.lock().unwrap();
+            let g = &m[&match_id];
+            assert!(g.practice_player.is_none(), "no bot controls either side");
+            assert_eq!(g.players.len(), 2);
+        }
+        // 3. idempotent retry: same request id, no second match
+        let again = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "2222222222222222", &b, pick(&b), false).await;
+        assert!(matches!(again, StartOutcome::IdempotentReady { .. }), "retry must reuse the match");
+        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_matches WHERE ranked").fetch_one(&pool).await.unwrap();
+        assert_eq!(total, 1);
+        // 4. exclusion: either side already in an active match cannot be paired again
+        let busy1 = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "3333333333333333", &c, pick(&c), false).await;
+        let busy2 = start_ranked_pair(svc.state(), &c, Some(0), pick(&c), "4444444444444444", &b, pick(&b), false).await;
+        assert!(matches!(busy1, StartOutcome::Conflict { .. }), "initiator busy");
+        assert!(matches!(busy2, StartOutcome::Conflict { .. }), "rival busy");
+        // 5. finish: winner a. Ratings settle exactly once, both sides.
+        let final_state = {
+            let mut g = svc.state().matches.lock().unwrap()[&match_id].state.clone();
+            for e in &mut g.entities { if g.teams[1].entities.iter().any(|u| u.id == e.id) { e.hp = 0; } }
+            for e in &mut g.teams[1].entities { e.hp = 0; }
+            g
+        };
+        let win = GameMessage::GameOver { winner_id: a.clone(), score: 0, surrender: None };
+        lab::finalize(&pool, &match_id, &final_state, &win, false).await.unwrap();
+        lab::finalize(&pool, &match_id, &final_state, &win, false).await.unwrap();
+        let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap().unwrap();
+        let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap().unwrap();
+        assert_eq!((ra.version, rb.version), (1, 1), "exactly once");
+        assert!(ra.rating.stored.visible > rb.rating.stored.visible);
+        let _ = svc.shutdown().await;
+        pool.close().await;
     }
 }
