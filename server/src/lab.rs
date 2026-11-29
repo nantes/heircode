@@ -113,6 +113,10 @@ async fn enroll_pair(state:&AppState,pair:(String,String,[Option<Vec<preparation
 
 /// Commit before reporting completion. Repeated identical results return the stored receipt.
 /// Caller supplies only a server-produced state and outcome, never client-supplied unit lists.
+/// Test-only process-death point (compiled only into test binaries, never into a normal build). Used by the local crash-in-settlement checks.
+#[cfg(test)]
+fn crash_point(name: &str) { if std::env::var("MEOW_TEST_CRASH_AT").map(|v| v == name).unwrap_or(false) { eprintln!("CRASH_POINT_REACHED {name}"); std::process::abort(); } }
+
 pub async fn finalize(pool: &sqlx::PgPool, sid: &str, final_state: &GameState, message: &GameMessage, inject_failure: bool) -> Result<GameMessage,String> {
     let (winner_id,surrender,draw)=match message{GameMessage::GameOver{winner_id,surrender,..}=>(winner_id.as_str(),surrender.as_ref(),false),GameMessage::MatchDraw{score:0}=>("",None,true),_=>return Err("not a result".into())};
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
@@ -185,7 +189,10 @@ pub async fn finalize(pool: &sqlx::PgPool, sid: &str, final_state: &GameState, m
     if inject_failure {sqlx::query("SELECT 1/0").execute(&mut *tx).await.map_err(|e|e.to_string())?;}
     sqlx::query("UPDATE lab_matches SET state='completed',outcome=$2 WHERE id=$1").bind(sid).bind(serialized).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM lab_unit_locks WHERE match_id=$1").bind(sid).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;Ok(receipt)
+    #[cfg(test)]crash_point("settle_before_commit");
+    tx.commit().await.map_err(|e|e.to_string())?;
+    #[cfg(test)]crash_point("settle_after_commit");
+    Ok(receipt)
 }
 
 /// Ranked encounter annulled because both humans stayed away: no winner, no rating change, nobody revived or killed,

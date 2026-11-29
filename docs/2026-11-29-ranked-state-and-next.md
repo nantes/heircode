@@ -39,3 +39,12 @@ Run the real server binary against embedded PG, start a ranked match with two cl
 - Double kill during the episode: still one annulment; the episode clock restarts at each restore, so repeated crashes lengthen the window. No state damage. Pass.
 - Kill at 7.4 s and 7.9 s of an 8 s single-absence window: restart finds both absent, annulled once (reason server_restart_nobody_returned). Kill at 8.4 s (surrender already settled): no second settlement, ratings stay version 1, locks 0. Pass.
 - Not covered: a kill inside the settlement transaction itself (the window is milliseconds; the runs above did not prove they landed in it). Not covered: the "rival away" notice clearing on both clients after a restart return. Restarts take about 26 s here because the demo is started through cargo test.
+
+## Crash inside settlement (test-only crash point)
+- Mechanism: `crash_point()` in `server/src/lab.rs`, compiled only with `cfg(test)` and armed by `MEOW_TEST_CRASH_AT`; a normal `cargo build` contains no trace of it (checked with `strings` on the binary). Points: `settle_before_commit` (after ratings, state and lock release, before COMMIT) and `settle_after_commit`. Evidence of the point reached: `CRASH_POINT_REACHED <name>` in the server log.
+- before commit: at death the DB shows the match active, no ratings, 2 locks (rolled back). After restart: completed, one rating per player at version 1, one applied row per player, locks 0. Recovery finished the settlement once. Why it completed instead of being annulled after the restart is not established (the surrender decision may have been saved before the process died).
+- after commit: at death the DB shows completed, ratings applied once, locks 0. After restart nothing changes.
+- Rival-away notice: after a restart, when both return, both clients show an empty notice (checked); the controls follow whose turn it is.
+
+## Limitation (not changed): restarts extend absence
+Each restore starts a fresh episode clock, so repeated crashes or restarts lengthen the time a both-absent encounter can wait. Observed with a double kill. No policy change made.
