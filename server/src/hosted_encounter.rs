@@ -1672,20 +1672,31 @@ mod tests {
         let restarted = HostedService::restore(url.clone()).await.unwrap();
         assert!(restarted.state().matches.lock().unwrap().contains_key(&match_id), "restored");
         assert!(crate::ranked_presence::frozen(&match_id), "restored ranked encounter starts frozen: both humans are absent");
+        tokio::time::sleep(Duration::from_millis(2500)).await; // well past the window
+        let st: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(st, "active", "both absent: nobody is declared loser by timer order");
+        assert!(crate::ranked_presence::frozen(&match_id), "still frozen");
+        let none_a = crate::rating_store::load_versioned(&pool, &a).await.unwrap();
+        let none_b = crate::rating_store::load_versioned(&pool, &b).await.unwrap();
+        assert!(none_a.map_or(true, |r| r.version == 0) && none_b.map_or(true, |r| r.version == 0), "no rating change while both are away");
+        // `a` comes back: the one still absent (b) gets a fresh window and, if still away, is the one who loses.
+        let state = restarted.state().clone();
+        assert!(crate::ranked_presence::mark_present(&match_id, &a));
+        crate::ranked_presence::arm_absence(state, match_id.clone(), b.clone());
         let mut ended = false;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let st: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
             if st != "active" { ended = true; break; }
         }
-        assert!(ended, "nobody came back: the encounter must not stay active forever");
-        let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap();
-        let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap();
+        assert!(ended);
+        let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap().expect("a rated");
+        let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap().expect("b rated");
         let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
         assert_eq!(locks, 0);
-        let (ra, rb) = (ra.expect("a rated"), rb.expect("b rated"));
-        assert_eq!((ra.version, rb.version), (1, 1), "exactly one settlement even though both were absent");
-        assert!(!crate::ranked_presence::frozen(&match_id));
+        assert_eq!((ra.version, rb.version), (1, 1));
+        // result semantics: `a` was present, `b` was the only one still absent at the end: b loses, a wins
+        assert!(ra.rating.stored.visible > rb.rating.stored.visible, "present player wins: a={} b={}", ra.rating.stored.visible, rb.rating.stored.visible);
         let _ = restarted.shutdown().await;
         pool.close().await;
     }

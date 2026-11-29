@@ -33,6 +33,9 @@ pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String
     let generation = mark_absent(&sid, &who);
     tokio::spawn(async move {
         tokio::time::sleep(window()).await;
+        // Both humans absent: no one is at fault (a server restart/outage looks the same). No result is decided by timer order;
+        // the encounter stays frozen until one returns, then the one still absent gets a fresh window.
+        if rival_absent(&sid, &who) { return; }
         if expire(&sid, &who, generation) {
             st.process_surrender(crate::Envelope { sender_id: who.clone(), message: crate::GameMessage::Surrender }, &sid);
             clear(&sid);
@@ -53,6 +56,7 @@ pub async fn arm_unattended(st: &std::sync::Arc<crate::AppState>) {
     }
 }
 
+pub fn rival_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().keys().any(|(s, p)| s == sid && p != player) }
 pub fn is_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().contains_key(&(sid.to_string(), player.to_string())) }
 pub fn clear(sid: &str) { reg().lock().unwrap().retain(|(s, _), _| s != sid); }
 
