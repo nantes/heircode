@@ -776,10 +776,11 @@ mod hosted_http_preparation_tests {
         let squad = |p: &String| format!("{{\"choices\":[{{\"individual_id\":\"{}\",\"ability\":\"FiloEstocada\"}}]}}", unit[p]);
         // not paired / bad payload are refused
         let (sx, _) = post_http(addr, "/me/queue/ready", ok, Some(&ca), j, "{\"choices\":[]}").await; assert_eq!(sx, 400);
+        let n0: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_matches WHERE ranked").fetch_one(&pool).await.unwrap();
         let (sa, ba) = post_http(addr, "/me/queue/ready", ok, Some(&ca), j, &squad(&alice)).await; assert_eq!(sa, 200, "{ba}");
         assert_eq!(js(&ba)["you_ready"], true);
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_matches WHERE ranked").fetch_one(&pool).await.unwrap();
-        assert_eq!(n, 0, "one side ready must not start anything");
+        assert_eq!(n, n0, "one side ready must not start anything");
         let (sb, bb) = post_http(addr, "/me/queue/ready", ok, Some(&cb), j, &squad(&bob)).await; assert_eq!(sb, 200, "{bb}");
         assert_eq!(js(&bb)["state"], "match_started", "{bb}");
         let mid = js(&bb)["match_id"].as_str().unwrap().to_string();
