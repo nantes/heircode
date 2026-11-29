@@ -14,7 +14,7 @@ const leave = h("button", "rq-leave"); leave.textContent = "Cancelar búsqueda";
 const ready = h("button", "rq-ready"); ready.textContent = "Listo con mi alineación guardada"; ready.hidden = true;
 for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit" });
 for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#222833", padding: "16px", borderRadius: "8px", margin: "16px 0" });
-const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/hosted-session.html"; open.hidden = true;
+const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/?hosted=1"; open.hidden = true;
 Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", background: "#e8c25a", color: "#15181d", borderRadius: "4px", textDecoration: "none", boxSizing: "border-box" });
 root.append(title, note, ratingBox, queueBox, join, leave, ready, open);
 const json = { "Content-Type": "application/json" };

@@ -832,12 +832,16 @@ dock.append(controls);document.getElementById("app")?.append(dock);{const hint=d
       Object.assign(resultPanel.style,{background:"#202833",border:"2px solid #8ee9ff",borderRadius:"10px",padding:"16px",margin:"12px 0",boxSizing:"border-box",width:"100%",color:"#f1f3f6",font:"16px/1.5 system-ui"});
       const h=document.createElement("h2");h.style.marginTop="0";h.textContent=text;
       const summary=document.createElement("p");
-      summary.textContent=draw?"Empate confirmado por el servidor. Los supervivientes y bajas permanecen guardados.":`Encuentro cerrado por eliminación. Resultado confirmado para ${this.clientId}.`;
+      summary.textContent=draw?"Empate confirmado por el servidor. Los supervivientes y bajas permanecen guardados.":payload.surrender?(payload.surrender.player_id===this.clientId?`Encuentro cerrado: te rendiste o quedaste sin conexión. Resultado confirmado para ${this.clientId}.`:`Encuentro cerrado: tu rival se rindió o quedó sin conexión. Resultado confirmado para ${this.clientId}.`):`Encuentro cerrado por eliminación. Resultado confirmado para ${this.clientId}.`;
+      // Rating line (read-only). Only meaningful after a ranked encounter; the server settles it, this just reports it.
+      const ratingLine=document.createElement("p");ratingLine.id="hosted-result-rating";ratingLine.hidden=true;
+      void fetch("/me/rating",{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).then((v:any)=>{if(v&&v.state==="ok"&&typeof v.rating==="number"){ratingLine.textContent=`Ranking: ${v.rating} · banda ${v.band}. Si el encuentro era ranked, ya está aplicado.`;ratingLine.hidden=false;}}).catch(()=>{});
+      const queueLink=document.createElement("a");queueLink.id="hosted-result-queue-link";queueLink.href="/ranked-queue.html";queueLink.textContent="Ir a la cola de ranking";queueLink.style.cssText="display:inline-block;margin:8px 0;color:#8ee9ff";
       const consequences=document.createElement("div");consequences.id="hosted-result-consequences";consequences.textContent="Consultando estado guardado…";
       const returnBtn=document.createElement("button");returnBtn.id="hosted-return-to-club";returnBtn.type="button";returnBtn.textContent="Volver al plantel y preparar próximo encuentro";
       Object.assign(returnBtn.style,{display:"block",width:"100%",minHeight:"48px",padding:"12px 16px",marginTop:"12px",background:"#245f47",color:"white",font:"inherit",fontWeight:"700",borderRadius:"8px",border:"1px solid #81786c",cursor:"pointer"});
       returnBtn.onclick=()=>location.reload();
-      resultPanel.append(h,summary,consequences,returnBtn);
+      resultPanel.append(h,summary,ratingLine,consequences,queueLink,returnBtn);
       const statusEl=document.getElementById("hosted-game-status");
       if(statusEl)statusEl.after(resultPanel);else document.getElementById("app")?.prepend(resultPanel);
       void fetchHostedRoster(this.clientId).then(report=>{

@@ -535,7 +535,7 @@ mod integration_tests {
         std::fs::write(std::env::var("MEOW_DEMO_OUT").unwrap(),serde_json::to_string(&toks).unwrap()).unwrap();
         let dist=std::env::var("MEOW_DEMO_DIST").unwrap();
         async fn file(axum::Extension(dist):axum::Extension<String>,uri:axum::http::Uri)->Response{
-            let name=uri.path().trim_start_matches('/').to_string();
+            let name=uri.path().trim_start_matches('/').to_string();let name=if name.is_empty(){"index.html".to_string()}else{name};
             if name.contains("..")||name.contains('\\'){return StatusCode::BAD_REQUEST.into_response();}
             let ct=if name.ends_with(".html"){"text/html"}else if name.ends_with(".js"){"text/javascript"}else if name.ends_with(".css"){"text/css"}else{"application/octet-stream"};
             match std::fs::read(format!("{dist}/{name}")){Ok(b)=>([(header::CONTENT_TYPE,ct)],b).into_response(),Err(_)=>StatusCode::NOT_FOUND.into_response()}
@@ -932,7 +932,7 @@ mod hosted_http_preparation_tests {
         std::fs::write(std::env::var("MEOW_DEMO_OUT").unwrap(), serde_json::to_string(&toks).unwrap()).unwrap();
         let dist = std::env::var("MEOW_DEMO_DIST").unwrap();
         async fn file(axum::Extension(dist): axum::Extension<String>, uri: axum::http::Uri) -> Response {
-            let name = uri.path().trim_start_matches('/').to_string();
+            let name = uri.path().trim_start_matches('/').to_string(); let name = if name.is_empty() { "index.html".to_string() } else { name };
             if name.contains("..") || name.contains('\\') { return StatusCode::BAD_REQUEST.into_response(); }
             let ct = if name.ends_with(".html") { "text/html" } else if name.ends_with(".js") { "text/javascript" } else if name.ends_with(".css") { "text/css" } else { "application/octet-stream" };
             match std::fs::read(format!("{dist}/{name}")) { Ok(b) => ([(header::CONTENT_TYPE, ct)], b).into_response(), Err(_) => StatusCode::NOT_FOUND.into_response() }

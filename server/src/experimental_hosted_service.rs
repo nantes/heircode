@@ -323,6 +323,9 @@ pub(crate) fn attach_client(router:axum::Router,directory:&std::path::Path)->Res
     let index=directory.join("index.html");let assets=directory.join("assets");
     if !index.is_file()||!assets.is_dir(){return Err("Client dist requires index.html and assets directory".into());}
     // Only build assets and index are served. No catch-all over project files.
+    // Local ranked flow (private demo): the queue page is a build file too, served by name only (no catch-all).
+    let queue_page=directory.join("ranked-queue.html");
+    let router=if queue_page.is_file(){router.route_service("/ranked-queue.html",tower_http::services::ServeFile::new(queue_page))}else{router};
     Ok(router.route_service("/",tower_http::services::ServeFile::new(index))
         .nest_service("/assets",tower_http::services::ServeDir::new(assets)))
 }
