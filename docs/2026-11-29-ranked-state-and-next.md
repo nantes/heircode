@@ -1,0 +1,33 @@
+# Ranked PvP: reproducible state and next steps (local only, nothing deployed)
+
+Branch `integ-epic-1`. Scope of every claim below: local demo and embedded PostgreSQL. No production, no deploy, no `practice_demo_a`.
+
+## What exists (verified locally, with the script that shows it)
+- Ranked queue: pair, both ready, start once, locks, rating settle once (`ranked_pair_creation`, `http_ranked_queue`).
+- Real client (`/?hosted=1`): equip, save lineup, queue link, ready, open, board, elimination, result with rating line.
+- Breeding path in the real client: cross, train, advance days, equip, queue, board, permanent death and chip destroyed (`un-mature.mjs`, `un-kill.mjs`). Founders and chip inventory are seeded (`MEOW_DEMO_UNSEEDED` only skips equipment and lineup).
+- Single absent human: provisional 45 s window, then surrender. Both absent: one episode (default 2 min), annulled unless both return; reason recorded (restart vs real absence); `/me/last-voided` (24 h, provisional).
+- Rival-away notice, paused controls (server also rejects), reload while away shows the same state, annulment notice reaches the client over the ordinary outbound channel.
+
+## Reproduce
+- Rust: `cd server && cargo test --offline --features private-hosted <name>`; PG tests are `--ignored` and need `DATABASE_URL` (see `epic-pg3.mjs`: ranked_pair_creation, http_ranked_queue, ranked_both_absent_policy_scenarios; `epic-pg.mjs`: W2 and baseline).
+- Client: `cd client && npx tsc --noEmit && npx vitest run && npx vite build`.
+- Demo and browser runs: `local_ranked_demo_server` test with `MEOW_DEMO_OUT`, `MEOW_DEMO_DIST`, optional `MEOW_DEMO_UNSEEDED=1`; scripts `rq-*.mjs`, `un-*.mjs` (copies in the delivery folder).
+
+## Provisional, local, not approved
+45 s single-absence window; 5 min restore margin after a restart; 24 h annulment notice retention. AG freeze budget and cooldown ladder are not wired.
+
+## Open, not decided
+- Present player reloads while the rival is already absent: sequence and consequence recorded in `2026-11-29-ranking-queue-integration-gaps.md`; no recommendation yet.
+- Band A right after a first win (1500 to 1662 is the standard Glicko-2 result, verified independently); championship format; decay and queue numbers; name and theme.
+- Legacy local mode (Liga B, Copa, BOT) is only relabelled in the hosted panel, not removed.
+
+## Known gaps, by risk
+1. Process failure: single process, in-memory queue and timers. A kill (SIGKILL) of the real server in the middle of a ranked match and the restart path have only been exercised by tests that simulate shutdown, not by killing the process. Highest value next.
+2. A confirmed external outage is not detected; only our own restart vs absence is recorded.
+3. Wide suite: `cargo test --offline --features private-hosted` at commit after 1bfe04f: 528 passed, 0 failed, 68 ignored (the ignored ones need PG and are run through the harness scripts; only the ranked ones and W2/baseline were run). AG mutants not run by me.
+4. Annulment notice relies on the connection being open; a disconnected client only gets it from `/me/last-voided`.
+5. UI flag for "rival away" lives in the tab; after a reload it is rebuilt from the server message at re-join.
+
+## Next reliability unit (proposed, no policy change)
+Run the real server binary against embedded PG, start a ranked match with two clients, SIGKILL the server in three moments (during queue ready, mid-match with both present, mid-episode), restart, and assert from the DB and the client: no double settle, no revived dead unit, locks released or held consistently, queue state sane. Report what fails before fixing.
