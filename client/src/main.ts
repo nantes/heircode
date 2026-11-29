@@ -664,6 +664,11 @@ dock.append(controls);document.getElementById("app")?.append(dock);{const hint=d
       }
       if(msg.type==="ActionRejected"){
         const code=msg.payload.code;
+        if(code==="OpponentDisconnected"||code==="OpponentReconnected"||code==="MatchVoided"||code==="MatchVoidedRestart"){
+          const text=code==="OpponentDisconnected"?"Tu rival se desconectó. El encuentro está en pausa: si no vuelve a tiempo, se rinde y ganás vos. Si también faltás vos, se anula sin cambios de ranking.":code==="OpponentReconnected"?"Tu rival volvió. El encuentro sigue.":code==="MatchVoidedRestart"?"Encuentro anulado: el servidor se reinició y no volvieron los dos a tiempo. Sin cambios de ranking.":"Encuentro anulado: ninguno de los dos volvió a tiempo. Sin cambios de ranking.";
+          let n=document.getElementById("hosted-rival-notice");if(!n){n=document.createElement("p");n.id="hosted-rival-notice";n.setAttribute("role","status");n.style.cssText="margin:6px 0 0;color:#ffd479;font:15px/1.4 system-ui";document.getElementById("hosted-game-status")?.append(n);}
+          n.textContent=code==="OpponentReconnected"?"":text;this.targetText?.setText(text);return;
+        }
         if(SAVED_TRIAL && msg.payload.entity_id==="preparation"){this.socketService.sendMessage({sender_id:this.clientId,message:{type:"LabInspect",payload:null}});}
         const reasons:Record<string,string>={CheckpointUnavailable:"No se pudo confirmar el guardado. Partida pausada: cerrá el proceso y reabrí para recuperar el último paso durable",PreparationChanged:"Cambió la disponibilidad. Revisá la selección",NotEquipped:"Habilidad no equipada",WrongShape:"La forma no permite esa habilidad",InsufficientAP:"AP insuficientes",OutOfRange:"Objetivo fuera de alcance",InvalidTarget:"Objetivo no válido",NotYourTurn:"No es su turno",EntityDead:"El individuo cayó",TargetDead:"El objetivo cayó",NotYourTurnOrDead:"No es su turno o el individuo cayó",BlockedOrOutside:"Casilla ocupada o fuera del tablero",InvalidMoveOrAP:"Movimiento no válido o AP insuficientes"};
         this.targetText?.setText(`Rechazado #${msg.payload.entity_id}: ${reasons[code]||(code.startsWith("OnCooldown")?"Habilidad en espera":"Acción no válida")}. Sin gasto.`);return;
