@@ -724,6 +724,7 @@ mod hosted_http_preparation_tests {
     #[tokio::test]
     #[ignore="isolated PostgreSQL fixture"]
     async fn http_ranked_queue_two_identities_pair_ready_and_start_once() {
+        std::env::set_var("MEOW_RANKED_DISCONNECT_WINDOW_MS", "1500");
         std::env::set_var("MEOW_LAB", "1");
         std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
         let url = std::env::var("DATABASE_URL").unwrap();
@@ -837,6 +838,40 @@ mod hosted_http_preparation_tests {
         }
         let (n2a, n2b) = (next_state_after(&mut wa, na.tick as i64 + 1).await, next_state_after(&mut wb, na.tick as i64 + 1).await);
         assert!(n2a.tick > na.tick && n2a.tick == n2b.tick);
+        // Disconnect: bob's socket drops. The encounter freezes (alice's action is rejected), and nothing is lost.
+        let _ = wb.close(None).await; drop(wb);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let turn_now = |svc: &HostedService| { let m = svc.state().matches.lock().unwrap(); let g = &m[&mid].state; (g.tick, g.current_turn.clone(), g.teams.iter().find(|t| t.id == g.current_team_id).unwrap().player_id.clone()) };
+        let (t0, ent0, owner0) = turn_now(&service);
+        assert_eq!(owner0, alice, "alice is to move");
+        wa.send(Message::Text(serde_json::to_string(&act(&alice, t0 as u64, &ent0)).unwrap())).await.unwrap();
+        let mut rejected = false;
+        for _ in 0..6 { let t = tokio::time::timeout(Duration::from_secs(2), wa.next()).await.unwrap().unwrap().unwrap().into_text().unwrap(); if let GameMessage::ActionRejected { code, .. } = serde_json::from_str::<Envelope>(&t).unwrap().message { assert_eq!(code, "OpponentDisconnected"); rejected = true; break; } }
+        assert!(rejected, "frozen while the rival is away");
+        assert_eq!(turn_now(&service).0, t0, "frozen: state unchanged");
+        // Reconnect inside the window resumes the same encounter.
+        let (mut wb2, _) = connect_async(ws(&cb)).await.unwrap();
+        wb2.send(Message::Text(serde_json::to_string(&Envelope { sender_id: bob.clone(), message: GameMessage::LabInspect }).unwrap())).await.unwrap();
+        let rb2 = next_state_after(&mut wb2, 0).await;
+        assert_eq!(rb2.tick, t0, "bob is back in the same encounter, same state");
+        wa.send(Message::Text(serde_json::to_string(&act(&alice, t0 as u64, &ent0)).unwrap())).await.unwrap();
+        let after = next_state_after(&mut wb2, t0 as i64 + 1).await;
+        assert!(after.tick > t0, "play resumed after reconnection");
+        // Abandonment: bob drops again and stays away past the window: he surrenders, rating settles once, the match ends.
+        let _ = wb2.close(None).await; drop(wb2);
+        let mut ended = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let st: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&mid).fetch_one(&pool).await.unwrap();
+            if st != "active" { ended = true; break; }
+        }
+        assert!(ended, "the absent human's surrender must end the encounter after the window");
+        let ra = crate::rating_store::load_versioned(&pool, &alice).await.unwrap().expect("alice rated");
+        let rb = crate::rating_store::load_versioned(&pool, &bob).await.unwrap().expect("bob rated");
+        assert_eq!((ra.version, rb.version), (1, 1), "rating applied exactly once");
+        assert!(ra.rating.stored.visible > rb.rating.stored.visible, "the one who stayed wins");
+        let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(&mid).fetch_one(&pool).await.unwrap();
+        assert_eq!(locks, 0, "units are released");
         srv.abort();
         let _ = service.shutdown().await;
     }

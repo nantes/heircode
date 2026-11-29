@@ -37,6 +37,7 @@ mod rating;
 mod rating_store;
 mod rating_queue;
 mod queue_service;
+mod ranked_presence;
 mod club;
 mod league;
 mod shared_league;
@@ -457,6 +458,9 @@ impl AppState {
                 Some(m) => m,
                 None => return,
             };
+            if ranked_presence::frozen(session_id) {
+                self.reject_action(&envelope.sender_id,&action.entity_id,"OpponentDisconnected");return;
+            }
 
             if expected_tick.is_some_and(|tick|tick!=current_match.state.tick) {
                 self.reject_action(&envelope.sender_id,&action.entity_id,"StaleTick");return;
@@ -956,7 +960,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, verified: Option
                                 // Saved practice survives a tab closing. Reattach without enrolling
                                 // again, refilling resources, or leaving its individuals locked forever.
                                 let active={let games=state.matches.lock().unwrap();games.iter().find(|(_,g)|(verified.is_some()||g.practice_player.is_some())&&g.players.contains(&envelope.sender_id)).map(|(sid,g)|(sid.clone(),g.state.clone()))};
-                                if let Some((sid,snapshot))=active{#[cfg(any(test,feature="local-hosted"))]if state.checkpoint.is_hosted_writer(){if let Some(pool)=&state.pool{if !state.checkpoint.hosted_route(pool,&sid).await{if let Some(game)=state.matches.lock().unwrap().remove(&sid){state.checkpoint.hosted_revoke_players(&game.players);}break;}}}let _=state.tx.send(Envelope{sender_id:envelope.sender_id,message:GameMessage::MatchFound{session_id:sid.clone(),opponent_name:if verified.is_some(){"Encuentro recuperado".into()}else{"Práctica con equipo guardado".into()}}});let _=state.tx.send(Envelope{sender_id:sid,message:GameMessage::GameState(snapshot)});continue;}
+                                if let Some((sid,snapshot))=active{#[cfg(any(test,feature="local-hosted"))]if state.checkpoint.is_hosted_writer(){if let Some(pool)=&state.pool{if !state.checkpoint.hosted_route(pool,&sid).await{if let Some(game)=state.matches.lock().unwrap().remove(&sid){state.checkpoint.hosted_revoke_players(&game.players);}break;}}}ranked_presence::mark_present(&sid,&envelope.sender_id);let _=state.tx.send(Envelope{sender_id:envelope.sender_id,message:GameMessage::MatchFound{session_id:sid.clone(),opponent_name:if verified.is_some(){"Encuentro recuperado".into()}else{"Práctica con equipo guardado".into()}}});let _=state.tx.send(Envelope{sender_id:sid,message:GameMessage::GameState(snapshot)});continue;}
                                 if let Some(pool)=state.pool.as_ref() {
                                     let report=match lab::inspect(pool,&envelope.sender_id).await {Ok(v)=>v,Err(e)=>serde_json::json!({"error":e})};
                                     let _=state.tx.send(Envelope{sender_id:envelope.sender_id,message:GameMessage::LabReport(report)});
@@ -1016,6 +1020,22 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, verified: Option
         if let Some(count)=connections.get_mut(&player){*count-=1;if *count>0{return;}}
         connections.remove(&player);
         state_for_cleanup.matches.lock().unwrap().retain(|_,game|!(game.practice_player.is_some()&&!lab::enabled()&&game.players.contains(&player)));
+        // Ranked human encounter: freeze, then surrender when the window ends (only if this human is still absent).
+        #[cfg(any(test,feature="local-hosted"))]{
+            let sids:Vec<String>=state_for_cleanup.matches.lock().unwrap().iter().filter(|(_,g)|g.practice_player.is_none()&&g.players.contains(&player)).map(|(sid,_)|sid.clone()).collect();
+            if !sids.is_empty()&&state_for_cleanup.pool.is_some(){
+                let st=state_for_cleanup.clone();let who=player.clone();
+                tokio::spawn(async move{for sid in sids{
+                    let Some(pool)=st.pool.as_ref() else{return};
+                    let ranked:bool=sqlx::query_scalar("SELECT COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1 AND state='active'").bind(&sid).fetch_optional(pool).await.ok().flatten().unwrap_or(false);
+                    if !ranked{continue;}
+                    let generation=ranked_presence::mark_absent(&sid,&who);
+                    let st2=st.clone();let who2=who.clone();
+                    tokio::spawn(async move{tokio::time::sleep(ranked_presence::window()).await;
+                        if ranked_presence::expire(&sid,&who2,generation){st2.process_surrender(Envelope{sender_id:who2.clone(),message:GameMessage::Surrender},&sid);ranked_presence::clear(&sid);}});
+                }});
+            }
+        }
         state_for_cleanup.process_matchmaking(Envelope{sender_id:player,message:GameMessage::MatchmakingLeave});
     }
 }
