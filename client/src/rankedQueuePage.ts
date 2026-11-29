@@ -26,9 +26,13 @@ function showRating(r: Rating) {
 }
 function showQueue(q: Queue, fromPoll = false) {
   // The server reports no_rival_now / disconnected once; keep that message until the player acts again.
-  if (fromPoll && q.state === "not_queued" && (queueBox.dataset.state === "no_rival_now" || queueBox.dataset.state === "disconnected")) return;
+  if (fromPoll && q.state === "not_queued" && (queueBox.dataset.state === "no_rival_now" || queueBox.dataset.state === "disconnected" || queueBox.dataset.state === "lost_place")) return;
+  // A poll that finds nobody queued after we were searching or paired means the server no longer holds our place
+  // (for example after a restart). The cause is not known to the client, so the text does not claim one.
+  const wasQueued = ["waiting", "pair_found", "rival_left"].includes(queueBox.dataset.state ?? "");
+  const lostPlace = fromPoll && q.state === "not_queued" && wasQueued;
   const text: Record<string, string> = {
-    not_queued: "No estás en la cola.",
+    not_queued: lostPlace ? "Ya no estás en la cola: el servidor no conserva tu lugar. Volvé a buscar." : "No estás en la cola.",
     waiting: q.state === "waiting" ? `Buscando rival de rating parecido… ${q.waited_secs} s (margen ±${Math.round(q.window)}).` : "",
     no_rival_now: "No hay rival de rating parecido ahora. Podés volver a buscar más tarde.",
     rival_left: "Tu rival salió. Seguís en la cola y buscamos otro.",
@@ -39,7 +43,7 @@ function showQueue(q: Queue, fromPoll = false) {
     unavailable: "Cola no disponible por ahora.",
   };
   queueBox.textContent = text[q.state] ?? "";
-  queueBox.dataset.state = q.state;
+  queueBox.dataset.state = lostPlace ? "lost_place" : q.state;
   join.disabled = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left" || q.state === "match_started"; leave.disabled = q.state !== "waiting" && q.state !== "pair_found" && q.state !== "rival_left" && q.state !== "match_started";
   open.hidden = q.state !== "match_started"; open.style.display = q.state === "match_started" ? "inline-block" : "none";
   ready.hidden = q.state !== "pair_found"; ready.disabled = q.state === "pair_found" && q.you_ready;
