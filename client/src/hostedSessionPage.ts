@@ -37,6 +37,7 @@ void HostedSession.open(location).then((opened) => {
     const m = env.message;
     if (m.type === "GameState") state = m.payload;
     if (m.type === "ActionRejected" && m.payload.entity_id === "opponent") opponentAway = m.payload.code === "OpponentDisconnected";
+    if (m.type === "ActionRejected" && m.payload.entity_id === "match" && m.payload.code === "MatchVoided") { opponentAway = false; result = "Encuentro anulado: ninguno de los dos volvió a tiempo. Sin cambios de ranking y tus unidades quedan como estaban."; }
     if (m.type === "GameOver") { opponentAway = false; result = m.payload.winner_id === session.playerId ? "Ganaste el encuentro." : "Perdiste el encuentro."; }
     render();
   });

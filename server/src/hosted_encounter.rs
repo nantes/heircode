@@ -36,6 +36,10 @@ pub(crate) async fn migrate(pool: &PgPool) -> Result<(), String> {
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
+    sqlx::query("ALTER TABLE lab_matches ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ")
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     // Annulled ranked encounters (both humans stayed away): additive state value, only rewritten once.
     sqlx::query("DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lab_matches_state_check' AND conrelid='lab_matches'::regclass AND pg_get_constraintdef(oid) NOT LIKE '%voided%') THEN ALTER TABLE lab_matches DROP CONSTRAINT lab_matches_state_check; ALTER TABLE lab_matches ADD CONSTRAINT lab_matches_state_check CHECK(state IN ('active','completed','voided')); END IF; END $$")
         .execute(pool)
@@ -1656,89 +1660,115 @@ mod tests {
         pool.close().await;
     }
 
-    #[tokio::test]
-    #[ignore = "isolated PG: ranked encounter restored after a restart with nobody connected"]
-    async fn restored_ranked_encounter_gives_both_humans_a_window_then_the_absent_ones_surrender_once() {
-        std::env::set_var("MEOW_LAB", "1");
-        std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
-        std::env::set_var("MEOW_RANKED_DISCONNECT_WINDOW_MS", "1200");
-        std::env::set_var("MEOW_RANKED_BOTH_ABSENT_VOID_MS", "1500");
-        let (url, pool) = setup_isolated_db().await;
-        crate::rating_store::migrate(&pool).await.unwrap();
+    async fn ranked_setup(url: &str, pool: &PgPool, restore: bool) -> (HostedService, String, String, String) {
         let pfx = format!("rs_{}", rand::random::<u32>());
         let (a, b) = (format!("{pfx}_a"), format!("{pfx}_b"));
         let mut units = std::collections::HashMap::new();
-        for p in [&a, &b] { units.insert(p.clone(), seed_player(&pool, p, 1).await); }
+        for p in [&a, &b] { units.insert(p.clone(), seed_player(pool, p, 1).await); }
         let pick = |p: &String| vec![preparation::TrialChoice { individual_id: units[p][0].0.to_string(), ability: SkillType::FiloEstocada }];
-        let svc = HostedService::restore(url.clone()).await.unwrap();
+        let svc = HostedService::restore(url.to_string()).await.unwrap();
         let StartOutcome::Created { match_id, .. } = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "7777777777777777", &b, pick(&b), false).await else { panic!("start") };
-        // server dies abruptly: lease expires, nobody is connected anywhere
-        svc.shutdown().await;
-        sqlx::query("UPDATE meow_writer_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE match_id=$1").bind(&match_id).execute(&pool).await.unwrap();
-        let restarted = HostedService::restore(url.clone()).await.unwrap();
+        if !restore { return (svc, match_id, a, b); }
+        svc.shutdown().await; // abrupt: lease expires, nobody connected anywhere
+        sqlx::query("UPDATE meow_writer_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE match_id=$1").bind(&match_id).execute(pool).await.unwrap();
+        let restarted = HostedService::restore(url.to_string()).await.unwrap();
         assert!(restarted.state().matches.lock().unwrap().contains_key(&match_id), "restored");
-        assert!(crate::ranked_presence::frozen(&match_id), "restored ranked encounter starts frozen: both humans are absent");
-        tokio::time::sleep(Duration::from_millis(1800)).await; // past the single window, inside the void window
-        let st: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(st, "active", "both absent but not for long enough: nobody is declared loser by timer order");
-        assert!(crate::ranked_presence::frozen(&match_id), "still frozen");
-        // `a` comes back: the one still absent (b) gets a fresh window and, if still away, is the one who loses.
-        let state = restarted.state().clone();
-        assert!(crate::ranked_presence::mark_present(&match_id, &a));
-        crate::ranked_presence::arm_absence(state, match_id.clone(), b.clone());
-        let mut ended = false;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let st: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
-            if st != "active" { ended = true; break; }
-        }
-        assert!(ended);
-        let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap().expect("a rated");
-        let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap().expect("b rated");
-        let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(locks, 0);
-        assert_eq!((ra.version, rb.version), (1, 1));
-        // result semantics: `a` was present, `b` was the only one still absent at the end: b loses, a wins
-        assert!(ra.rating.stored.visible > rb.rating.stored.visible, "present player wins: a={} b={}", ra.rating.stored.visible, rb.rating.stored.visible);
-        let _ = restarted.shutdown().await;
-        pool.close().await;
+        (restarted, match_id, a, b)
+    }
+    async fn match_state(pool: &PgPool, id: &str) -> String { sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(id).fetch_one(pool).await.unwrap() }
+    async fn rated(pool: &PgPool, who: &str) -> bool { crate::rating_store::load_versioned(pool, who).await.unwrap().map_or(false, |r| r.version > 0) }
+    async fn lives(pool: &PgPool) -> Vec<(i32, String)> { sqlx::query_as("SELECT entity_id, life_state FROM lab_owned_units ORDER BY entity_id").fetch_all(pool).await.unwrap() }
+    async fn locks(pool: &PgPool, id: &str) -> i64 { sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(id).fetch_one(pool).await.unwrap() }
+    async fn assert_voided_clean(pool: &PgPool, id: &str, a: &str, b: &str, before: &[(i32, String)]) {
+        assert_eq!(match_state(pool, id).await, "voided");
+        assert!(!rated(pool, a).await && !rated(pool, b).await, "no rating change");
+        assert_eq!(locks(pool, id).await, 0, "units released");
+        assert_eq!(lives(pool).await, before, "nobody killed or revived");
+        assert!(!crate::lab::void_ranked(pool, id).await.unwrap(), "idempotent: second void does nothing");
+        assert!(!crate::ranked_presence::frozen(id));
     }
 
     #[tokio::test]
-    #[ignore = "isolated PG: ranked encounter restored after a restart with nobody connected"]
-    async fn restored_ranked_encounter_with_nobody_back_is_voided_once_without_rating_or_deaths() {
+    #[ignore = "isolated PG: ranked both-absent policy (2 min proposal, scaled): both return, one returns, none return, clock, restore, race"]
+    async fn ranked_both_absent_policy_scenarios() {
+        use std::time::Instant;
         std::env::set_var("MEOW_LAB", "1");
         std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
-        std::env::set_var("MEOW_RANKED_DISCONNECT_WINDOW_MS", "1200");
+        std::env::set_var("MEOW_RANKED_DISCONNECT_WINDOW_MS", "700");
         std::env::set_var("MEOW_RANKED_BOTH_ABSENT_VOID_MS", "1500");
+        std::env::set_var("MEOW_RANKED_RESTORE_EXTRA_MS", "0");
         let (url, pool) = setup_isolated_db().await;
         crate::rating_store::migrate(&pool).await.unwrap();
-        let pfx = format!("rs_{}", rand::random::<u32>());
-        let (a, b) = (format!("{pfx}_a"), format!("{pfx}_b"));
-        let mut units = std::collections::HashMap::new();
-        for p in [&a, &b] { units.insert(p.clone(), seed_player(&pool, p, 1).await); }
-        let pick = |p: &String| vec![preparation::TrialChoice { individual_id: units[p][0].0.to_string(), ability: SkillType::FiloEstocada }];
-        let svc = HostedService::restore(url.clone()).await.unwrap();
-        let StartOutcome::Created { match_id, .. } = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "7777777777777777", &b, pick(&b), false).await else { panic!("start") };
-        // server dies abruptly: lease expires, nobody is connected anywhere
+        let ms = |n| tokio::time::sleep(Duration::from_millis(n));
+
+        // 1. restart, BOTH RETURN inside the episode: it resumes; nobody loses, nothing annulled, even after the episode would have ended.
+        let (svc, id, a, b) = ranked_setup(&url, &pool, true).await;
+        assert!(crate::ranked_presence::frozen(&id) && crate::ranked_presence::both_absent_episode(&id));
+        ms(400).await;
+        assert!(crate::ranked_presence::mark_present(&id, &a) && crate::ranked_presence::mark_present(&id, &b));
+        assert!(!crate::ranked_presence::frozen(&id) && !crate::ranked_presence::both_absent_episode(&id), "resumed");
+        ms(2500).await;
+        assert_eq!(match_state(&pool, &id).await, "active", "both returned: neither surrendered nor annulled");
+        assert!(!rated(&pool, &a).await && !rated(&pool, &b).await);
         svc.shutdown().await;
-        sqlx::query("UPDATE meow_writer_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE match_id=$1").bind(&match_id).execute(&pool).await.unwrap();
-        let restarted = HostedService::restore(url.clone()).await.unwrap();
-        assert!(restarted.state().matches.lock().unwrap().contains_key(&match_id), "restored");
-        assert!(crate::ranked_presence::frozen(&match_id), "restored ranked encounter starts frozen: both humans are absent");
-        let before: Vec<(i32, String)> = sqlx::query_as("SELECT entity_id, life_state FROM lab_owned_units ORDER BY entity_id").fetch_all(&pool).await.unwrap();
-        let mut st = String::new();
-        for _ in 0..60 { tokio::time::sleep(Duration::from_millis(100)).await; st = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap(); if st != "active" { break; } }
-        assert_eq!(st, "voided", "nobody came back for window+void window: annulled");
-        for who in [&a, &b] { assert!(crate::rating_store::load_versioned(&pool, who).await.unwrap().map_or(true, |r| r.version == 0), "no rating change"); }
-        let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(locks, 0, "units released");
-        let after: Vec<(i32, String)> = sqlx::query_as::<_, (i32, String)>("SELECT entity_id, life_state FROM lab_owned_units ORDER BY entity_id").fetch_all(&pool).await.unwrap();
-        assert_eq!(before, after, "nobody killed or revived");
-        assert!(!crate::lab::void_ranked(&pool, &match_id).await.unwrap(), "idempotent: a second void does nothing");
-        assert!(!restarted.state().matches.lock().unwrap().contains_key(&match_id));
-        assert!(!crate::ranked_presence::frozen(&match_id));
-        let _ = restarted.shutdown().await;
+
+        // 2. restart, NOBODY RETURNS: effective clock = void window from when both were absent (not window + void window).
+        let (svc, id, a, b) = ranked_setup(&url, &pool, true).await;
+        let before = lives(&pool).await;
+        let t0 = Instant::now();
+        ms(1000).await;
+        assert_eq!(match_state(&pool, &id).await, "active", "past the single window (700) but inside the episode (1500): no timer-order loser");
+        let mut dt = None;
+        for _ in 0..40 { ms(50).await; if match_state(&pool, &id).await != "active" { dt = Some(t0.elapsed()); break; } }
+        let dt = dt.expect("annulled");
+        assert!(dt >= Duration::from_millis(1400) && dt < Duration::from_millis(2300), "effective clock ~1500 ms, got {dt:?}");
+        assert_voided_clean(&pool, &id, &a, &b, &before).await;
+        let marked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_matches WHERE id=$1 AND voided_at IS NOT NULL AND outcome->>'reason'='both_players_absent')").bind(&id).fetch_one(&pool).await.unwrap();
+        assert!(marked, "durable void record for whoever returns late");
+        svc.shutdown().await;
+
+        // 3. restart, ONLY ONE RETURNS: per the proposal ("si vuelven los dos sigue; si no, se anula") it is annulled, the one who returned is not a winner.
+        let (svc, id, a, b) = ranked_setup(&url, &pool, true).await;
+        ms(300).await;
+        assert!(crate::ranked_presence::mark_present(&id, &a));
+        assert!(crate::ranked_presence::frozen(&id), "b still away: stays frozen");
+        ms(1000).await; // single window long gone for b
+        assert_eq!(match_state(&pool, &id).await, "active", "returning A does not turn B's absence into a defeat during the grace");
+        for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
+        assert_voided_clean(&pool, &id, &a, &b, &lives(&pool).await).await;
+        svc.shutdown().await;
+
+        // 4. restore grace: a restored encounter gets extra time (configurable) before annulment.
+        std::env::set_var("MEOW_RANKED_RESTORE_EXTRA_MS", "1500");
+        let (svc, id, _a, _b) = ranked_setup(&url, &pool, true).await;
+        ms(2200).await;
+        assert_eq!(match_state(&pool, &id).await, "active", "1500 + 1500 extra: still active at 2.2 s");
+        for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
+        assert_eq!(match_state(&pool, &id).await, "voided");
+        svc.shutdown().await;
+        std::env::set_var("MEOW_RANKED_RESTORE_EXTRA_MS", "0");
+
+        // 5. RACE without restart: A drops, B drops 400 ms later (before A's single window ends): nobody surrenders when A's window ends.
+        let (svc, id, a, b) = ranked_setup(&url, &pool, false).await;
+        let before = lives(&pool).await;
+        crate::ranked_presence::arm_absence(svc.state().clone(), id.clone(), a.clone());
+        ms(400).await;
+        crate::ranked_presence::arm_absence(svc.state().clone(), id.clone(), b.clone());
+        ms(600).await; // t=1000: A's single window (700) is over
+        assert_eq!(match_state(&pool, &id).await, "active", "no one surrendered by timer order");
+        for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
+        assert_voided_clean(&pool, &id, &a, &b, &before).await;
+        svc.shutdown().await;
+
+        // 6. a single absent human still surrenders after the (provisional) window; rival keeps the win; rating settles once.
+        let (svc, id, a, b) = ranked_setup(&url, &pool, false).await;
+        crate::ranked_presence::arm_absence(svc.state().clone(), id.clone(), b.clone());
+        for _ in 0..40 { ms(100).await; if match_state(&pool, &id).await != "active" { break; } }
+        assert_eq!(match_state(&pool, &id).await, "completed");
+        let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap().unwrap();
+        let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap().unwrap();
+        assert!((ra.version, rb.version) == (1, 1) && ra.rating.stored.visible > rb.rating.stored.visible, "single absent loses, present wins");
+        svc.shutdown().await;
         pool.close().await;
     }
 }

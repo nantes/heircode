@@ -195,7 +195,7 @@ pub async fn void_ranked(pool: &sqlx::PgPool, sid: &str) -> Result<bool,String> 
     let row:Option<(String,bool)>=sqlx::query_as("SELECT state,COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1 FOR UPDATE").bind(sid).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     let Some((state,ranked))=row else {return Ok(false)};
     if state!="active"||!ranked {return Ok(false);}
-    sqlx::query("UPDATE lab_matches SET state='voided',outcome=$2 WHERE id=$1").bind(sid).bind(serde_json::json!({"voided":true,"reason":"both_players_absent"})).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("UPDATE lab_matches SET state='voided',outcome=$2,voided_at=now() WHERE id=$1").bind(sid).bind(serde_json::json!({"voided":true,"reason":"both_players_absent"})).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM lab_unit_locks WHERE match_id=$1").bind(sid).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
 }
