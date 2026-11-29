@@ -169,10 +169,11 @@ pub async fn finalize(pool: &sqlx::PgPool, sid: &str, final_state: &GameState, m
         if equipment_schema&&unit.hp<=0{sqlx::query("UPDATE lab_class_chips SET destroyed=TRUE WHERE id IN(SELECT chip_id FROM lab_match_chips WHERE match_id=$1 AND entity_id=$2)").bind(sid).bind(id).execute(&mut *tx).await.map_err(|e|e.to_string())?;sqlx::query("DELETE FROM lab_chip_assignments WHERE entity_id=$1 AND chip_id IN(SELECT chip_id FROM lab_match_chips WHERE match_id=$2 AND entity_id=$1)").bind(id).bind(sid).execute(&mut *tx).await.map_err(|e|e.to_string())?;}
         if unit.hp<=0 {sqlx::query("UPDATE lab_owned_units SET life_state='dead' WHERE entity_id=$1").bind(id).execute(&mut *tx).await.map_err(|e|e.to_string())?;}
     }
-    crate::club::settle(&mut tx,&owners.into_iter().collect::<Vec<_>>(),winner_id,draw).await?;
+    // ranked is read before club settlement: a rated match must not feed league/cup/championship state.
+    let ranked:bool=sqlx::query_scalar("SELECT COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1").bind(sid).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    crate::club::settle_mode(&mut tx,&owners.into_iter().collect::<Vec<_>>(),winner_id,draw,ranked).await?;
     // Rated PvP only: a match flagged `ranked` settles both ratings in this same transaction (exactly once, rolled back with the rest).
     // Nothing sets the flag yet, so this changes no current behaviour; bot/league matches and free practice never carry it.
-    let ranked:bool=sqlx::query_scalar("SELECT COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1").bind(sid).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     if ranked {
         let have:bool=sqlx::query_scalar("SELECT to_regclass('user_ratings') IS NOT NULL AND to_regclass('rating_applied_matches') IS NOT NULL").fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
         if !have {return Err("ranked match but rating schema is missing".into());}
