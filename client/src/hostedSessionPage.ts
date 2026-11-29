@@ -37,7 +37,7 @@ void HostedSession.open(location).then((opened) => {
     const m = env.message;
     if (m.type === "GameState") state = m.payload;
     if (m.type === "ActionRejected" && m.payload.entity_id === "opponent") opponentAway = m.payload.code === "OpponentDisconnected";
-    if (m.type === "ActionRejected" && m.payload.entity_id === "match" && m.payload.code === "MatchVoided") { opponentAway = false; result = "Encuentro anulado: ninguno de los dos volvió a tiempo. Sin cambios de ranking y tus unidades quedan como estaban."; }
+    if (m.type === "ActionRejected" && m.payload.entity_id === "match" && (m.payload.code === "MatchVoided" || m.payload.code === "MatchVoidedRestart")) { opponentAway = false; result = m.payload.code === "MatchVoidedRestart" ? "Encuentro anulado: el servidor se reinició y no volvieron los dos a tiempo. Sin cambios de ranking y tus unidades quedan como estaban." : "Encuentro anulado: ninguno de los dos volvió a tiempo. Sin cambios de ranking y tus unidades quedan como estaban."; }
     if (m.type === "GameOver") { opponentAway = false; result = m.payload.winner_id === session.playerId ? "Ganaste el encuentro." : "Perdiste el encuentro."; }
     render();
   });
@@ -45,7 +45,19 @@ void HostedSession.open(location).then((opened) => {
     if (!state || end.disabled) return;
     session.sendMessage({ sender_id: session.playerId, message: { type: "Action", payload: { entity_id: state.current_turn, action_type: { kind: "EndTurn", data: null } } } });
   };
-}).catch((error: Error) => {
+}).catch(async (error: Error) => {
+  // No active encounter: if the last one was annulled (both absent, or our own restart), say so. Read-only lookup.
+  try {
+    const r = await fetch(`${location.origin}/me/last-voided`, { credentials: "same-origin", cache: "no-store" });
+    const v = r.ok ? await r.json() : null;
+    if (v && v.state === "voided") {
+      status.textContent = v.reason === "server_restart_nobody_returned"
+        ? "Encuentro anulado: el servidor se reinició y no volvieron los dos a tiempo."
+        : "Encuentro anulado: ninguno de los dos volvió a tiempo.";
+      details.textContent = "Sin cambios de ranking. Tus unidades quedan como estaban.";
+      return;
+    }
+  } catch { /* fall through to the generic message */ }
   status.textContent = error.message === "Session required" ? "Necesitás una sesión válida. No se abrió conexión de juego." : "No se pudo comprobar la cuenta. No se abrió conexión de juego.";
   details.textContent = "Sin cambios en plantel ni partidas.";
 });

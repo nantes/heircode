@@ -202,6 +202,14 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
             Err(_)=>unavailable("rating_unavailable"),
         }
     }
+    /// Read-only: the latest annulled ranked encounter of this player in the last 24 h (provisional window), so whoever returns late is told.
+    /// The reason is kept apart: our own restart is not an abandonment.
+    async fn my_last_voided(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>)->Response{
+        let none=||Json(serde_json::json!({"state":"none"})).into_response();
+        let Some(pool)=state.pool.as_ref() else {return Json(serde_json::json!({"state":"unavailable","reason":"no_database"})).into_response();};
+        let row:Result<Option<String>,_>=sqlx::query_scalar("SELECT m.outcome->>'reason' FROM lab_matches m JOIN lab_match_units u ON u.match_id=m.id WHERE u.player_id=$1 AND m.state='voided' AND (to_jsonb(m)->>'voided_at')::timestamptz > now()-interval '24 hours' ORDER BY (to_jsonb(m)->>'voided_at')::timestamptz DESC LIMIT 1").bind(player.id()).fetch_optional(pool).await;
+        match row{Ok(Some(reason))=>Json(serde_json::json!({"state":"voided","reason":reason})).into_response(),Ok(None)=>none(),Err(_)=>Json(serde_json::json!({"state":"unavailable","reason":"voided_lookup_failed"})).into_response()}
+    }
     #[cfg(any(test,feature="local-hosted"))]
     fn now_secs()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs() as i64).unwrap_or(0)}
     #[cfg(any(test,feature="local-hosted"))]
@@ -385,6 +393,7 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
     let router=router
         .route("/me/match",get(admission))
         .route("/me/rating",get(my_rating))
+        .route("/me/last-voided",get(my_last_voided))
         .route("/me/queue",get(queue_status).post(queue_join).delete(queue_leave))
         .route("/me/queue/ready",axum::routing::post(queue_ready))
         .route("/me/equipment",axum::routing::post(equip_action))

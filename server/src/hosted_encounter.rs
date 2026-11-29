@@ -1684,7 +1684,7 @@ mod tests {
         assert!(!rated(pool, a).await && !rated(pool, b).await, "no rating change");
         assert_eq!(locks(pool, id).await, 0, "units released");
         assert_eq!(lives(pool).await, before, "nobody killed or revived");
-        assert!(!crate::lab::void_ranked(pool, id).await.unwrap(), "idempotent: second void does nothing");
+        assert!(!crate::lab::void_ranked(pool, id, "test").await.unwrap(), "idempotent: second void does nothing");
         assert!(!crate::ranked_presence::frozen(id));
     }
 
@@ -1723,7 +1723,7 @@ mod tests {
         let dt = dt.expect("annulled");
         assert!(dt >= Duration::from_millis(1400) && dt < Duration::from_millis(2300), "effective clock ~1500 ms, got {dt:?}");
         assert_voided_clean(&pool, &id, &a, &b, &before).await;
-        let marked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_matches WHERE id=$1 AND voided_at IS NOT NULL AND outcome->>'reason'='both_players_absent')").bind(&id).fetch_one(&pool).await.unwrap();
+        let marked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_matches WHERE id=$1 AND voided_at IS NOT NULL AND outcome->>'reason'='server_restart_nobody_returned')").bind(&id).fetch_one(&pool).await.unwrap();
         assert!(marked, "durable void record for whoever returns late");
         svc.shutdown().await;
 

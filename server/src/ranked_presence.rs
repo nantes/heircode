@@ -21,7 +21,7 @@ pub fn mark_absent(sid: &str, player: &str) -> u64 {
 /// True when `player` had been marked absent (so the caller can tell the others they are back).
 pub fn mark_present(sid: &str, player: &str) -> bool {
     let (was, none_left) = { let mut r = reg().lock().unwrap(); let was = r.remove(&(sid.to_string(), player.to_string())).is_some(); (was, !r.keys().any(|(s, _)| s == sid)) };
-    if none_left { episodes().lock().unwrap().remove(sid); }
+    if none_left { episodes().lock().unwrap().remove(sid); reasons().lock().unwrap().remove(sid); }
     was
 }
 /// True while any human of the encounter is absent: the encounter accepts no actions.
@@ -32,6 +32,10 @@ pub fn expire(sid: &str, player: &str, generation: u64) -> bool {
     let k = (sid.to_string(), player.to_string());
     if r.get(&k) == Some(&generation) { r.remove(&k); true } else { false }
 }
+pub const ABSENT_BOTH: &str = "both_players_absent";
+pub const RESTART: &str = "server_restart_nobody_returned";
+static REASONS: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+fn reasons() -> &'static Mutex<HashMap<String, &'static str>> { REASONS.get_or_init(Default::default) }
 static EPISODE: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 fn episodes() -> &'static Mutex<HashMap<String, u64>> { EPISODE.get_or_init(Default::default) }
 pub fn both_absent_episode(sid: &str) -> bool { episodes().lock().unwrap().contains_key(sid) }
@@ -49,11 +53,12 @@ pub fn restore_extra() -> std::time::Duration {
 /// Starts the absence window for `who`; when it ends and they are still absent and the rival is present, they surrender
 /// (existing, approved single-disconnect rule). Once both are absent, an episode starts: nobody surrenders by timer order; if
 /// both are not back when the episode ends, the encounter is annulled.
-pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String) { arm_absence_ex(st, sid, who, std::time::Duration::ZERO) }
-pub fn arm_absence_ex(st: std::sync::Arc<crate::AppState>, sid: String, who: String, extra: std::time::Duration) {
+pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String) { arm_absence_ex(st, sid, who, std::time::Duration::ZERO, false) }
+/// `restored`: the absence exists because this process just restored the encounter (own restart), recorded as the annulment reason.
+pub fn arm_absence_ex(st: std::sync::Arc<crate::AppState>, sid: String, who: String, extra: std::time::Duration, restored: bool) {
     let generation = mark_absent(&sid, &who);
     if absent_count(&sid) >= 2 {
-        let ep = { let mut e = episodes().lock().unwrap(); if e.contains_key(&sid) { None } else { let g = GEN.fetch_add(1, Ordering::SeqCst); e.insert(sid.clone(), g); Some(g) } };
+        let ep = { let mut e = episodes().lock().unwrap(); if e.contains_key(&sid) { None } else { let g = GEN.fetch_add(1, Ordering::SeqCst); e.insert(sid.clone(), g); reasons().lock().unwrap().insert(sid.clone(), if restored { RESTART } else { ABSENT_BOTH }); Some(g) } };
         if let Some(ep) = ep {
             let (st2, sid2) = (st.clone(), sid.clone());
             tokio::spawn(async move {
@@ -80,7 +85,7 @@ pub async fn arm_unattended(st: &std::sync::Arc<crate::AppState>) {
         let ranked: bool = sqlx::query_scalar("SELECT COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1 AND state='active'").bind(&sid).fetch_optional(pool).await.ok().flatten().unwrap_or(false);
         if !ranked { continue; }
         for who in players {
-            if !st.connections.lock().unwrap().contains_key(&who) && !is_absent(&sid, &who) { arm_absence_ex(st.clone(), sid.clone(), who, restore_extra()); }
+            if !st.connections.lock().unwrap().contains_key(&who) && !is_absent(&sid, &who) { arm_absence_ex(st.clone(), sid.clone(), who, restore_extra(), true); }
         }
     }
 }
@@ -88,20 +93,21 @@ pub async fn arm_unattended(st: &std::sync::Arc<crate::AppState>) {
 pub fn still_absent(sid: &str, player: &str, generation: u64) -> bool { reg().lock().unwrap().get(&(sid.to_string(), player.to_string())) == Some(&generation) }
 pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
     let Some(pool) = st.pool.as_ref() else { return };
-    let voided = match crate::lab::void_ranked(pool, sid).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed: {e}"); false } };
+    let reason = reasons().lock().unwrap().get(sid).copied().unwrap_or(ABSENT_BOTH);
+    let voided = match crate::lab::void_ranked(pool, sid, reason).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed: {e}"); false } };
     if voided {
         let game = st.matches.lock().unwrap().remove(sid);
         if let Some(g) = game {
             #[cfg(any(test, feature = "local-hosted"))]
             st.checkpoint.hosted_revoke_players(&g.players);
-            for p in g.players { let _ = st.tx.send(crate::Envelope { sender_id: p, message: crate::GameMessage::ActionRejected { entity_id: "match".into(), code: "MatchVoided".into() } }); }
+            for p in g.players { let _ = st.tx.send(crate::Envelope { sender_id: p, message: crate::GameMessage::ActionRejected { entity_id: "match".into(), code: if reason == RESTART { "MatchVoidedRestart".into() } else { "MatchVoided".into() } } }); }
         }
         clear(sid);
     }
 }
 pub fn rival_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().keys().any(|(s, p)| s == sid && p != player) }
 pub fn is_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().contains_key(&(sid.to_string(), player.to_string())) }
-pub fn clear(sid: &str) { reg().lock().unwrap().retain(|(s, _), _| s != sid); episodes().lock().unwrap().remove(sid); }
+pub fn clear(sid: &str) { reg().lock().unwrap().retain(|(s, _), _| s != sid); episodes().lock().unwrap().remove(sid); reasons().lock().unwrap().remove(sid); }
 
 #[cfg(test)]
 mod tests {
