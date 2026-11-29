@@ -35,7 +35,7 @@ pub struct RatingConfig {
 
 impl Default for RatingConfig {
     fn default() -> Self {
-        Self { grace_days: 42, decay_per_day: 5.0, decay_cap: 120.0, floor: Some(1100.0), initial_rd: 350.0, volatility: 0.06, period_days: 7, provisional_rd: 110.0, band_a_min: 1500.0 }
+        Self { grace_days: 42, decay_per_day: 5.0, decay_cap: 120.0, floor: Some(1100.0), initial_rd: 350.0, volatility: 0.06, period_days: 7, provisional_rd: 110.0, band_a_min: 1600.0 }
     }
 }
 
@@ -276,10 +276,23 @@ mod tests {
         assert!(((w.rating - 1500.0) + (l.rating - 1500.0)).abs() < 1e-6, "equal opponents: symmetric move");
     }
     #[test]
+    fn no_matches_means_band_b_and_a_win_near_the_edge_crosses_into_a() {
+        let c = RatingConfig::default();
+        // unrated start is the Glicko-2 default 1500: below band_a_min, so B ("siempre se empieza desde B")
+        assert_eq!(band(project(&st(1500.0), at(0), &c).visible, &c), Band::B);
+        let before = Glicko2 { rating: 1590.0, rd: 60.0, sigma: 0.06 };
+        let after = glicko2_update(&before, &[GameResult { opp_rating: 1700.0, opp_rd: 60.0, score: 1.0 }], 0.5);
+        assert!(after.rating >= c.band_a_min, "{}", after.rating);
+        assert_eq!(band(after.rating, &c), Band::A);
+        // and a loss from just above the edge falls back to B (relegation is the same band rule)
+        let down = glicko2_update(&Glicko2 { rating: 1610.0, rd: 60.0, sigma: 0.06 }, &[GameResult { opp_rating: 1100.0, opp_rd: 60.0, score: 0.0 }], 0.5);
+        assert_eq!(band(down.rating, &c), Band::B);
+    }
+    #[test]
     fn band_is_derived_from_visible_rating_only_with_edge_inclusive_for_a() {
         let c = RatingConfig::default();
-        assert_eq!(band(1499.99, &c), Band::B);
-        assert_eq!(band(1500.0, &c), Band::A);
+        assert_eq!(band(1599.99, &c), Band::B);
+        assert_eq!(band(1600.0, &c), Band::A);
     }
 
     // Rating rows of docs/decay_sim_output.txt reproduced against this module. Uncertainty/bank columns of that
