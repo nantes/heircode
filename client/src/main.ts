@@ -669,7 +669,7 @@ dock.append(controls);document.getElementById("app")?.append(dock);{const hint=d
         if(code==="OpponentDisconnected"||code==="OpponentReconnected"||code==="MatchVoided"||code==="MatchVoidedRestart"){
           const text=code==="OpponentDisconnected"?"Tu rival se desconectó. El encuentro está en pausa: si no vuelve a tiempo, se rinde y ganás vos. Si también faltás vos, se anula sin cambios de ranking.":code==="OpponentReconnected"?"Tu rival volvió. El encuentro sigue.":code==="MatchVoidedRestart"?"Encuentro anulado: el servidor se reinició y no volvieron los dos a tiempo. Sin cambios de ranking.":"Encuentro anulado: ninguno de los dos volvió a tiempo. Sin cambios de ranking.";
           let n=document.getElementById("hosted-rival-notice");if(!n){n=document.createElement("p");n.id="hosted-rival-notice";n.setAttribute("role","status");n.style.cssText="margin:6px 0 0;color:#ffd479;font:15px/1.4 system-ui";document.getElementById("hosted-game-status")?.append(n);}
-          n.textContent=code==="OpponentReconnected"?"":text;if(code==="OpponentDisconnected"||code==="OpponentReconnected"){this.rivalAway=code==="OpponentDisconnected";this.hostedControlRefresh.forEach(f=>f());}this.targetText?.setText(text);return;
+          n.textContent=code==="OpponentReconnected"?"":text;if(code==="OpponentDisconnected"||code==="OpponentReconnected"||code==="MatchVoided"||code==="MatchVoidedRestart"){this.rivalAway=code!=="OpponentReconnected";this.hostedControlRefresh.forEach(f=>f());}this.targetText?.setText(text);return;
         }
         if(SAVED_TRIAL && msg.payload.entity_id==="preparation"){this.socketService.sendMessage({sender_id:this.clientId,message:{type:"LabInspect",payload:null}});}
         const reasons:Record<string,string>={CheckpointUnavailable:"No se pudo confirmar el guardado. Partida pausada: cerrá el proceso y reabrí para recuperar el último paso durable",PreparationChanged:"Cambió la disponibilidad. Revisá la selección",NotEquipped:"Habilidad no equipada",WrongShape:"La forma no permite esa habilidad",InsufficientAP:"AP insuficientes",OutOfRange:"Objetivo fuera de alcance",InvalidTarget:"Objetivo no válido",NotYourTurn:"No es su turno",EntityDead:"El individuo cayó",TargetDead:"El objetivo cayó",NotYourTurnOrDead:"No es su turno o el individuo cayó",BlockedOrOutside:"Casilla ocupada o fuera del tablero",InvalidMoveOrAP:"Movimiento no válido o AP insuficientes"};
@@ -1552,7 +1552,7 @@ if(AUTHENTICATED_CLIENT){
     if(!meBody||typeof meBody!=="object"||!("player_id" in meBody)||typeof meBody.player_id!=="string"||!meBody.player_id.trim())throw new Error("Invalid account response");
     app.style.maxWidth="1100px";
     await mountHostedPreparation(app,meBody.player_id,()=>location.reload());
-    {const q=document.createElement("a");q.id="hosted-ranked-queue-link";q.href="/ranked-queue.html";q.textContent="Buscar rival en la cola de ranking (usa tu alineación guardada)";q.style.cssText="display:block;margin:12px;color:#8ee9ff;font:16px system-ui";app.append(q);}
+    {const q=document.createElement("a");q.id="hosted-ranked-queue-link";q.href="/ranked-queue.html";q.textContent="Ranking: buscar rival humano de nivel parecido (usa tu alineación guardada)";q.style.cssText="display:block;margin:12px auto;max-width:900px;padding:14px 16px;background:#16324a;color:#bff2ff;border:2px solid #8ee9ff;border-radius:8px;font:700 17px system-ui;text-align:center;text-decoration:none;box-sizing:border-box";app.prepend(q);}
     return;
    }catch(prepErr){
     error=prepErr;

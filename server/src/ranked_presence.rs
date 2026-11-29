@@ -96,11 +96,14 @@ pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
     let reason = reasons().lock().unwrap().get(sid).copied().unwrap_or(ABSENT_BOTH);
     let voided = match crate::lab::void_ranked(pool, sid, reason).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed for {sid}: {e}"); false } };
     if voided {
+        clear(sid);
         let game = st.matches.lock().unwrap().remove(sid);
         if let Some(g) = game {
+            // Notify first: revoking the sessions can close the sockets before the notice is delivered.
+            for p in g.players.iter() { let _ = st.tx.send(crate::Envelope { sender_id: p.clone(), message: crate::GameMessage::ActionRejected { entity_id: "match".into(), code: if reason == RESTART { "MatchVoidedRestart".into() } else { "MatchVoided".into() } } }); }
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             #[cfg(any(test, feature = "local-hosted"))]
             st.checkpoint.hosted_revoke_players(&g.players);
-            for p in g.players { let _ = st.tx.send(crate::Envelope { sender_id: p, message: crate::GameMessage::ActionRejected { entity_id: "match".into(), code: if reason == RESTART { "MatchVoidedRestart".into() } else { "MatchVoided".into() } } }); }
         }
         clear(sid);
     }

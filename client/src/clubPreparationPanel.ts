@@ -103,7 +103,7 @@ export function renderClubPreparationPanel(
     goal.id = "practice-purpose";
     const text = document.createElement("p");
     text.textContent = isHosted
-      ? "Prepará tu plantel guardado, elegí equipo y formación, y abrí tu próximo encuentro privado."
+      ? "Prepará tu plantel guardado: criá, equipá y guardá tu alineación. Con ella entrás a la cola de ranking."
       : "Armá tu equipo y probá cómo se ayudan tus personajes contra un rival automático.";
     text.style.fontSize = "18px";
     const step = document.createElement("p");
@@ -111,10 +111,10 @@ export function renderClubPreparationPanel(
       "Elegí de uno a tres adultos disponibles y jugá el próximo encuentro. Abrí cada ficha para formar, comparar genes o cambiar equipo.";
     const details = document.createElement("details");
     const summary = document.createElement("summary");
-    summary.textContent = "Objetivo y límites del boceto";
+    summary.textContent = isHosted ? "Cómo se juega el ranking" : "Objetivo y límites del boceto";
     const limits = document.createElement("p");
     limits.textContent = isHosted
-      ? "Combate contra rival controlado por el servidor (no PvP). Bajas, chips destruidos y días de actividad se guardan en PostgreSQL. Sin reposición automática ni balance demostrado."
+      ? "Ranking: buscá rival en la cola. El rival es otro jugador de nivel parecido; si no hay nadie, la cola te lo dice. El modo local contra bots de abajo es aparte y no mueve tu ranking. En ambos, las bajas son permanentes y no hay reposición automática."
       : "Eliminá al equipo rival. Probá movimiento y habilidades, sin una combinación obligatoria. No hay búsqueda por internet. Las bajas y chips perdidos se guardan. Este corte conecta crianza, formación y competición local. No es el juego completo.";
     details.append(summary, limits);
     goal.append(text, step, details);
@@ -185,6 +185,7 @@ export function renderClubPreparationPanel(
     next.onclick = () => manage("advance");
     const mode = document.createElement("p");
     mode.textContent = `Próximo: ${{ friendly: "amistoso", league: "liga", cup: "copa", championship: "campeonato" }[club.competition.mode] || club.competition.mode} · ${club.competition.table ? `Liga ${club.competition.table.tier}` : `División ${club.competition.division}`} · Temporada ${club.competition.season} · ${plural(club.competition.points,"punto","puntos")}`;
+    if (isHosted) mode.textContent = "Modo local contra bots, aparte del ranking · " + mode.textContent;
     section.append(h, mode, clock, next);
 
     const expiring = club.units.filter(
@@ -216,7 +217,7 @@ export function renderClubPreparationPanel(
     const competition = document.createElement("details");
     competition.id = "club-competition";
     const title = document.createElement("summary");
-    title.textContent = "Liga, copa y rival local";
+    title.textContent = isHosted ? "Modo local contra bots: liga, copa y amistoso (no cuenta para el ranking)" : "Liga, copa y rival local";
     title.style.minHeight = "44px";
     const score = document.createElement("p");
     const league = club.competition;
@@ -426,7 +427,7 @@ export function renderClubPreparationPanel(
     const map = document.createElement("details");
     map.id = "club-friendly-map";
     const title = document.createElement("summary");
-    title.textContent = "Mapa del amistoso";
+    title.textContent = isHosted ? "Mapa del modo local (no aplica al ranking)" : "Mapa del amistoso";
     const mapNote = document.createElement("p");
     mapNote.textContent = `${club.friendly_walls ? "Muros destructibles" : "Tablero abierto"}. Solo amistosos. Muros 30HP: bloquean paso; romperlos deja escombro con cobertura 30%. Mismas reglas, bajas permanentes y un día para todo el plantel. Liga/copa no cambian.`;
     map.append(title, mapNote);
@@ -1000,7 +1001,7 @@ export function renderClubPreparationPanel(
   }
 
   if (isClubWorkspace) {
-    arrangeClubWorkspace(panel, report);
+    arrangeClubWorkspace(panel, report, isHosted);
     if (isHosted) {
       panel.classList.add("hosted-club-workspace");
       const hostedStyle = document.createElement("style");
@@ -1026,7 +1027,7 @@ export function renderClubPreparationPanel(
       const modeText = clubModeLabel(report);
       const playBtn = panel.querySelector<HTMLButtonElement>("[data-club-play]");
       if (playBtn && playBtn.textContent) {
-        playBtn.textContent = `Jugar ${modeText} (rival privado)`;
+        playBtn.textContent = `Jugar modo local contra BOT (${modeText}). No cuenta para el ranking`;
         playBtn.dataset.readyLabel = playBtn.textContent;
       }
       if (lineup && readyCount === 0) {
