@@ -1650,4 +1650,43 @@ mod tests {
         let _ = svc.shutdown().await;
         pool.close().await;
     }
+
+    #[tokio::test]
+    #[ignore = "isolated PG: ranked encounter restored after a restart with nobody connected"]
+    async fn restored_ranked_encounter_gives_both_humans_a_window_then_the_absent_ones_surrender_once() {
+        std::env::set_var("MEOW_LAB", "1");
+        std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
+        std::env::set_var("MEOW_RANKED_DISCONNECT_WINDOW_MS", "1200");
+        let (url, pool) = setup_isolated_db().await;
+        crate::rating_store::migrate(&pool).await.unwrap();
+        let pfx = format!("rs_{}", rand::random::<u32>());
+        let (a, b) = (format!("{pfx}_a"), format!("{pfx}_b"));
+        let mut units = std::collections::HashMap::new();
+        for p in [&a, &b] { units.insert(p.clone(), seed_player(&pool, p, 1).await); }
+        let pick = |p: &String| vec![preparation::TrialChoice { individual_id: units[p][0].0.to_string(), ability: SkillType::FiloEstocada }];
+        let svc = HostedService::restore(url.clone()).await.unwrap();
+        let StartOutcome::Created { match_id, .. } = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "7777777777777777", &b, pick(&b), false).await else { panic!("start") };
+        // server dies abruptly: lease expires, nobody is connected anywhere
+        svc.shutdown().await;
+        sqlx::query("UPDATE meow_writer_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE match_id=$1").bind(&match_id).execute(&pool).await.unwrap();
+        let restarted = HostedService::restore(url.clone()).await.unwrap();
+        assert!(restarted.state().matches.lock().unwrap().contains_key(&match_id), "restored");
+        assert!(crate::ranked_presence::frozen(&match_id), "restored ranked encounter starts frozen: both humans are absent");
+        let mut ended = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let st: String = sqlx::query_scalar("SELECT state FROM lab_matches WHERE id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
+            if st != "active" { ended = true; break; }
+        }
+        assert!(ended, "nobody came back: the encounter must not stay active forever");
+        let ra = crate::rating_store::load_versioned(&pool, &a).await.unwrap();
+        let rb = crate::rating_store::load_versioned(&pool, &b).await.unwrap();
+        let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_unit_locks WHERE match_id=$1").bind(&match_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(locks, 0);
+        let (ra, rb) = (ra.expect("a rated"), rb.expect("b rated"));
+        assert_eq!((ra.version, rb.version), (1, 1), "exactly one settlement even though both were absent");
+        assert!(!crate::ranked_presence::frozen(&match_id));
+        let _ = restarted.shutdown().await;
+        pool.close().await;
+    }
 }

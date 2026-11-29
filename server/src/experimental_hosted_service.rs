@@ -153,6 +153,7 @@ impl HostedService {
             pool.close().await;
             return Err(error);
         }
+        crate::ranked_presence::arm_unattended(&state).await;
         let recovery=Arc::new(tokio::sync::Mutex::new(()));
         let renew_coordination=recovery.clone();
         let weak = Arc::downgrade(&state);
@@ -167,6 +168,7 @@ impl HostedService {
                 if renew_or_stop(&state, &renew_registry, &renew_pool).await.is_err()
                     || state.checkpoint.writes_blocked() { break; }
                 adopt_orphans(&state, &renew_registry, &renew_pool).await;
+                crate::ranked_presence::arm_unattended(&state).await;
             }
         });
         let bot_weak = Arc::downgrade(&state);

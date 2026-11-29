@@ -1029,11 +1029,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, verified: Option
                     let Some(pool)=st.pool.as_ref() else{return};
                     let ranked:bool=sqlx::query_scalar("SELECT COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1 AND state='active'").bind(&sid).fetch_optional(pool).await.ok().flatten().unwrap_or(false);
                     if !ranked{continue;}
-                    let generation=ranked_presence::mark_absent(&sid,&who);
-                    {let others:Vec<String>=st.matches.lock().unwrap().get(&sid).map(|g|g.players.iter().filter(|p|**p!=who).cloned().collect()).unwrap_or_default();for o in others{let _=st.tx.send(Envelope{sender_id:o,message:GameMessage::ActionRejected{entity_id:"opponent".into(),code:"OpponentDisconnected".into()}});}}
-                    let st2=st.clone();let who2=who.clone();
-                    tokio::spawn(async move{tokio::time::sleep(ranked_presence::window()).await;
-                        if ranked_presence::expire(&sid,&who2,generation){st2.process_surrender(Envelope{sender_id:who2.clone(),message:GameMessage::Surrender},&sid);ranked_presence::clear(&sid);}});
+                    let others:Vec<String>=st.matches.lock().unwrap().get(&sid).map(|g|g.players.iter().filter(|p|**p!=who).cloned().collect()).unwrap_or_default();for o in others{let _=st.tx.send(Envelope{sender_id:o,message:GameMessage::ActionRejected{entity_id:"opponent".into(),code:"OpponentDisconnected".into()}});}
+                    ranked_presence::arm_absence(st.clone(),sid.clone(),who.clone());
                 }});
             }
         }

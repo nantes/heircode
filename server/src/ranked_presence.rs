@@ -28,6 +28,32 @@ pub fn expire(sid: &str, player: &str, generation: u64) -> bool {
     let k = (sid.to_string(), player.to_string());
     if r.get(&k) == Some(&generation) { r.remove(&k); true } else { false }
 }
+/// Starts the absence window for `who`; when it ends and they are still absent, they surrender (existing surrender path).
+pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String) {
+    let generation = mark_absent(&sid, &who);
+    tokio::spawn(async move {
+        tokio::time::sleep(window()).await;
+        if expire(&sid, &who, generation) {
+            st.process_surrender(crate::Envelope { sender_id: who.clone(), message: crate::GameMessage::Surrender }, &sid);
+            clear(&sid);
+        }
+    });
+}
+/// After a restart (or adopting an orphan) nobody is connected to the restored ranked encounters: every human without a live
+/// socket gets the same window to come back, then surrenders. Without this a restored ranked match could stay active forever.
+pub async fn arm_unattended(st: &std::sync::Arc<crate::AppState>) {
+    let Some(pool) = st.pool.as_ref() else { return };
+    let candidates: Vec<(String, Vec<String>)> = st.matches.lock().unwrap().iter().filter(|(_, g)| g.practice_player.is_none() && g.players.len() == 2).map(|(sid, g)| (sid.clone(), g.players.clone())).collect();
+    for (sid, players) in candidates {
+        let ranked: bool = sqlx::query_scalar("SELECT COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1 AND state='active'").bind(&sid).fetch_optional(pool).await.ok().flatten().unwrap_or(false);
+        if !ranked { continue; }
+        for who in players {
+            if !st.connections.lock().unwrap().contains_key(&who) && !is_absent(&sid, &who) { arm_absence(st.clone(), sid.clone(), who); }
+        }
+    }
+}
+
+pub fn is_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().contains_key(&(sid.to_string(), player.to_string())) }
 pub fn clear(sid: &str) { reg().lock().unwrap().retain(|(s, _), _| s != sid); }
 
 #[cfg(test)]
