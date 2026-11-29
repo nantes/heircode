@@ -1,0 +1,29 @@
+{
+  "name": "client",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "build:portable": "VITE_MEOW_PREVIEW=1 npm run build",
+    "build:web": "VITE_MEOW_HOSTED=1 npm run build"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vite": "^8.0.0",
+    "vitest": "^1.0.0",
+    "@types/node": "^20.10.0",
+    "prettier": "^3.1.0",
+    "jsdom": "^23.0.0"
+  },
+  "dependencies": {
+    "phaser": "^3.90.0"
+  }
+}

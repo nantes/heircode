@@ -1,0 +1,9 @@
+import{describe,it,expect,vi,afterEach}from'vitest';import{ExtractionSocket}from'../extractionSocket';
+const join={sender_id:'owner',message:{type:'matchmaking_join' as const,payload:{mode:'experiment',loadout:['FiloTorbellino','PlacaPulso','OrbeTeleport']as any,order:[2,0,1]as[number,number,number]}}};
+const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve()};
+const reply=(receipt:any=null,error:any=null)=>({ok:true,json:async()=>({state:{teams:[{player_id:'a'}],entities:[]},receipt,error,extracted:{},round:1,open:false})});
+afterEach(()=>{vi.unstubAllGlobals()});
+describe('extraction iteration boundary',()=>{
+ it('allows explicit new preparation after receipt and resumes actions',async()=>{vi.stubGlobal('location',{search:'?opening=8',origin:'http://127.0.0.1:1234'});const fetch=vi.fn().mockResolvedValueOnce(reply({units:[]})).mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());vi.stubGlobal('fetch',fetch);const socket=new ExtractionSocket();socket.sendMessage(join);await settle();socket.extract();await settle();expect(fetch).toHaveBeenCalledTimes(1);socket.sendMessage(join);await settle();socket.extract();await settle();expect(fetch).toHaveBeenCalledTimes(3);const body=JSON.parse(fetch.mock.calls[1][1].body);expect(body.orders[0]).toEqual([2,0,1]);expect(body.choices[0]).toEqual({individual_id:'a_unit1',ability:'FiloTorbellino'});expect(body.opening).toBe(8);});
+ it('keeps finished boundary when new preparation is rejected',async()=>{vi.stubGlobal('location',{search:'',origin:'http://127.0.0.1:1234'});const fetch=vi.fn().mockResolvedValueOnce(reply({units:[]})).mockResolvedValueOnce(reply(null,'Invalid choices'));vi.stubGlobal('fetch',fetch);const socket=new ExtractionSocket();socket.sendMessage(join);await settle();socket.sendMessage(join);await settle();socket.extract();await settle();expect(fetch).toHaveBeenCalledTimes(2);});
+});

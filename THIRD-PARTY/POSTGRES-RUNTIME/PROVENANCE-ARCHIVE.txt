@@ -1,0 +1,14 @@
+Fuentes leidas24nov2026:
+https://www.postgresql.org/download/windows/
+https://www.postgresql.org/about/licence/
+https://registry.npmjs.org/@embedded-postgres/windows-x64/-/windows-x64-19.0.0-beta.20.tgz
+https://raw.githubusercontent.com/leinelissen/embedded-postgres/main/README.md
+https://raw.githubusercontent.com/zonkyio/embedded-postgres-binaries/master/LICENSE
+https://raw.githubusercontent.com/postgres/postgres/REL_19_STABLE/COPYRIGHT
+https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170
+
+Importacion analizada estatica/transitivamente, no ejecucion. Los terminos de
+PostgreSQL permiten redistribucion con sus avisos. El empaquetador declara binarios
+Apache2 y codigoMIT. No se ejecuta instalador ni se redistribuyen runtimeMicrosoft
+adicionales. La auditoria de avisos de todas las dependencias del paquete no es
+una opinion legal ni una aprobacion de distribucion de produccion.

@@ -1,0 +1,10 @@
+scenario | R after | uncertainty | bank left | total decayed (R start 1500 unless noted)
+short absence 14d | 1500 | 139 | 28 | 0
+absence 28d | 1500 | 190 | 14 | 0
+absence 60d | 1410 | 273 | 0 | 90
+absence 180d (cap check) | 1380 | 350 | 0 | 120
+absence 180d, start 1200 (floor check) | 1100 | 350 | 0 | 100
+plays every 20d vs similar rival, 200d | 1500 | 325 | 23 | 0
+plays every 20d vs weak rival (1100), rule ON | 1235 | 325 | 23 | 0
+plays every 20d vs weak rival (1100), rule OFF | 1500 | 325 | 23 | 0
+plays every 40d vs similar rival, 200d | 1500 | 350 | 3 | 0

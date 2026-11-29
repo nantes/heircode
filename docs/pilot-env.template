@@ -1,0 +1,24 @@
+# Inert configuration template for local verification or an explicitly authorized pilot.
+# Replace ALL placeholders before use. Never commit real credentials or secrets.
+
+# Loopback bind for local reverse proxy / TLS terminator:
+MEOW_BIND_ADDR=127.0.0.1:43231
+
+# Public/local HTTPS origin matching browser address bar (no trailing slash):
+MEOW_DEV_ORIGIN=https://localhost:43230
+
+# PostgreSQL connection string (external pilot DBs must enforce SSL, e.g. ?sslmode=require):
+DATABASE_URL=postgres://<DB_USER>:<DB_PASSWORD>@<DB_HOST>:5432/<DB_NAME>?sslmode=require
+
+# Built hosted client directory (compiled with VITE_MEOW_HOSTED=1):
+MEOW_LOCAL_CLIENT_DIST=/path/to/client/dist
+
+# Required laboratory feature flags:
+MEOW_LAB=1
+MEOW_LAB_EQUIPMENT=1
+
+# Optional default friendly practice opponent (must NEVER be in meow_private_accounts):
+# MEOW_LAB_PRACTICE_PLAYER=practice_demo_bot
+
+# Explicit opt-in required ONLY for local isolated development runner (--dev-synthetic-hosted):
+MEOW_DEV_SYNTHETIC_HOSTED=0
