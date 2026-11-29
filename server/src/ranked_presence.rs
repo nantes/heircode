@@ -18,7 +18,8 @@ pub fn window() -> std::time::Duration {
 pub fn mark_absent(sid: &str, player: &str) -> u64 {
     *reg().lock().unwrap().entry((sid.into(), player.into())).or_insert_with(|| GEN.fetch_add(1, Ordering::SeqCst))
 }
-pub fn mark_present(sid: &str, player: &str) { reg().lock().unwrap().remove(&(sid.to_string(), player.to_string())); }
+/// True when `player` had been marked absent (so the caller can tell the others they are back).
+pub fn mark_present(sid: &str, player: &str) -> bool { reg().lock().unwrap().remove(&(sid.to_string(), player.to_string())).is_some() }
 /// True while any human of the encounter is absent: the encounter accepts no actions.
 pub fn frozen(sid: &str) -> bool { reg().lock().unwrap().keys().any(|(s, _)| s == sid) }
 /// Takes the absence when the window ended and the same absence (not a later one) is still current.

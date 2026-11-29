@@ -14,7 +14,9 @@ const leave = h("button", "rq-leave"); leave.textContent = "Cancelar búsqueda";
 const ready = h("button", "rq-ready"); ready.textContent = "Listo con mi alineación guardada"; ready.hidden = true;
 for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit" });
 for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#222833", padding: "16px", borderRadius: "8px", margin: "16px 0" });
-root.append(title, note, ratingBox, queueBox, join, leave, ready);
+const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/hosted-session.html"; open.hidden = true;
+Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", background: "#e8c25a", color: "#15181d", borderRadius: "4px", textDecoration: "none", boxSizing: "border-box" });
+root.append(title, note, ratingBox, queueBox, join, leave, ready, open);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 function showRating(r: Rating) {
@@ -32,13 +34,14 @@ function showQueue(q: Queue, fromPoll = false) {
     rival_left: "Tu rival salió. Seguís en la cola y buscamos otro.",
     disconnected: "Se perdió la conexión mientras buscabas y saliste de la cola. Volvé a buscar.",
     pair_found: q.state === "pair_found" ? `Rival encontrado (rating ${q.rival_rating}). ${q.you_ready ? (q.rival_ready ? "Creando el encuentro…" : "Estás listo. Esperando a tu rival.") : (q.rival_ready ? "Tu rival ya está listo." : "Confirmá tu alineación guardada para empezar.")}` : "",
-    match_started: q.state === "match_started" ? `Encuentro ranked creado (${q.match_id}). Esta página todavía no abre la partida.` : "",
+    match_started: q.state === "match_started" ? `Encuentro ranked creado (${q.match_id}).` : "",
     start_failed: "No se pudo crear el encuentro. Podés volver a confirmar.",
     unavailable: "Cola no disponible por ahora.",
   };
   queueBox.textContent = text[q.state] ?? "";
   queueBox.dataset.state = q.state;
   join.disabled = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left" || q.state === "match_started"; leave.disabled = q.state !== "waiting" && q.state !== "pair_found" && q.state !== "rival_left" && q.state !== "match_started";
+  open.hidden = q.state !== "match_started";
   ready.hidden = q.state !== "pair_found"; ready.disabled = q.state === "pair_found" && q.you_ready;
 }
 async function refresh() { try { showQueue(await call("GET", "/me/queue"), true); } catch { queueBox.textContent = "Necesitás una sesión válida."; } }
