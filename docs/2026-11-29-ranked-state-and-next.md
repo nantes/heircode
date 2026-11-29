@@ -31,3 +31,11 @@ Branch `integ-epic-1`. Scope of every claim below: local demo and embedded Postg
 
 ## Next reliability unit (proposed, no policy change)
 Run the real server binary against embedded PG, start a ranked match with two clients, SIGKILL the server in three moments (during queue ready, mid-match with both present, mid-episode), restart, and assert from the DB and the client: no double settle, no revived dead unit, locks released or held consistently, queue state sane. Report what fails before fixing.
+
+## SIGKILL results (local, real server process, embedded PG, `kill9.mjs`, `run-e.sh`)
+- Queue-ready kill: queue is memory only and is lost; no match, no locks; rejoin starts one new match. Pass (UX: nothing tells the players the queue was lost).
+- Mid-match kill, both return inside the episode: step before the kill preserved, play continues, no annulment, locks held, no rating. Pass.
+- Mid-match kill, nobody returns: annulled once, no rating change, locks 0, nobody killed or revived. Pass.
+- Double kill during the episode: still one annulment; the episode clock restarts at each restore, so repeated crashes lengthen the window. No state damage. Pass.
+- Kill at 7.4 s and 7.9 s of an 8 s single-absence window: restart finds both absent, annulled once (reason server_restart_nobody_returned). Kill at 8.4 s (surrender already settled): no second settlement, ratings stay version 1, locks 0. Pass.
+- Not covered: a kill inside the settlement transaction itself (the window is milliseconds; the runs above did not prove they landed in it). Not covered: the "rival away" notice clearing on both clients after a restart return. Restarts take about 26 s here because the demo is started through cargo test.
