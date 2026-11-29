@@ -851,7 +851,7 @@ dock.append(controls);document.getElementById("app")?.append(dock);{const hint=d
           return;
         }
         if(report.club){
-          const line=document.createElement("p");line.textContent=`Plantel guardado · día ${report.club.day} · Próximo: ${clubModeLabel(report)} · ${report.club.competition.points===1?"1 punto":report.club.competition.points+" puntos"}.`;consequences.append(line);
+          const line=document.createElement("p");line.textContent=report.last_ranked?`Plantel guardado · día ${report.club.day} · Encuentro de ranking: no cuenta para liga ni copa; bajas y supervivientes quedan guardados.`:`Plantel guardado · día ${report.club.day} · Próximo: ${clubModeLabel(report)} · ${report.club.competition.points===1?"1 punto":report.club.competition.points+" puntos"}.`;consequences.append(line);
         }
         for(const c of report.last_equipment||[]){
           const unit=report.units?.find(u=>u.id===c.entity_id);
@@ -1545,6 +1545,7 @@ if(AUTHENTICATED_CLIENT){
     if(!meBody||typeof meBody!=="object"||!("player_id" in meBody)||typeof meBody.player_id!=="string"||!meBody.player_id.trim())throw new Error("Invalid account response");
     app.style.maxWidth="1100px";
     await mountHostedPreparation(app,meBody.player_id,()=>location.reload());
+    {const q=document.createElement("a");q.id="hosted-ranked-queue-link";q.href="/ranked-queue.html";q.textContent="Buscar rival en la cola de ranking (usa tu alineación guardada)";q.style.cssText="display:block;margin:12px;color:#8ee9ff;font:16px system-ui";app.append(q);}
     return;
    }catch(prepErr){
     error=prepErr;

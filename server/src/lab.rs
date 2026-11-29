@@ -258,6 +258,9 @@ pub async fn inspect(pool:&sqlx::PgPool,player:&str)->Result<serde_json::Value,S
     let active:i64=sqlx::query_scalar("SELECT count(DISTINCT m.id) FROM lab_matches m JOIN lab_match_units u ON u.match_id=m.id WHERE u.player_id=$1 AND m.state='active'").bind(player).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     let last=last.map(|r|serde_json::json!({"id":r.get::<String,_>("id"),"outcome":r.get::<serde_json::Value,_>("outcome")}));
     let mut report=serde_json::json!({"player":player,"units":units,"last":last,"active_matches":active});
+    // Additive: whether the last consequential match was a ranked human encounter (client wording only; no rule depends on it).
+    let last_ranked:bool=match report["last"]["id"].as_str().map(str::to_owned){Some(id)=>sqlx::query_scalar("SELECT COALESCE((to_jsonb(m)->>'ranked')::boolean,false) FROM lab_matches m WHERE m.id=$1").bind(id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?,None=>false};
+    report["last_ranked"]=serde_json::json!(last_ranked);
     // Most recent completed match of any kind, so the client can tell a consequence-free practice apart after a reload.
     let latest=sqlx::query("SELECT m.id,COALESCE((to_jsonb(m)->>'free_practice')::boolean,false) AS fp FROM lab_matches m WHERE m.state='completed' AND EXISTS(SELECT 1 FROM lab_match_units u WHERE u.match_id=m.id AND u.player_id=$1) ORDER BY m.created_at DESC,m.id DESC LIMIT 1").bind(player).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     if let Some(r)=latest{report["latest_match_id"]=r.get::<String,_>("id").into();report["latest_match_free_practice"]=r.get::<bool,_>("fp").into();}
