@@ -14,6 +14,10 @@ fn reg() -> &'static Mutex<HashMap<(String, String), u64>> { ABSENT.get_or_init(
 pub fn window() -> std::time::Duration {
     std::time::Duration::from_millis(std::env::var("MEOW_RANKED_DISCONNECT_WINDOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(45_000))
 }
+/// Extra time both humans must stay away, after the single-absence window, before the encounter is annulled (experimental, configurable).
+pub fn void_window() -> std::time::Duration {
+    std::time::Duration::from_millis(std::env::var("MEOW_RANKED_BOTH_ABSENT_VOID_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120_000))
+}
 /// Idempotent: returns the generation of the (new or existing) absence of `player` in `sid`.
 pub fn mark_absent(sid: &str, player: &str) -> u64 {
     *reg().lock().unwrap().entry((sid.into(), player.into())).or_insert_with(|| GEN.fetch_add(1, Ordering::SeqCst))
@@ -33,9 +37,14 @@ pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String
     let generation = mark_absent(&sid, &who);
     tokio::spawn(async move {
         tokio::time::sleep(window()).await;
-        // Both humans absent: no one is at fault (a server restart/outage looks the same). No result is decided by timer order;
-        // the encounter stays frozen until one returns, then the one still absent gets a fresh window.
-        if rival_absent(&sid, &who) { return; }
+        // Both humans absent: no one is at fault (a server restart/outage looks the same), so no timer order decides a loser.
+        // They get `void_window` more; if both are still away (same absences), the encounter is annulled (no rating, no revival).
+        // If one returns meanwhile, the reconnect path re-arms the one still absent (approved single-disconnect rule).
+        if rival_absent(&sid, &who) {
+            tokio::time::sleep(void_window()).await;
+            if still_absent(&sid, &who, generation) && rival_absent(&sid, &who) { void_encounter(&st, &sid).await; }
+            return;
+        }
         if expire(&sid, &who, generation) {
             st.process_surrender(crate::Envelope { sender_id: who.clone(), message: crate::GameMessage::Surrender }, &sid);
             clear(&sid);
@@ -56,6 +65,20 @@ pub async fn arm_unattended(st: &std::sync::Arc<crate::AppState>) {
     }
 }
 
+pub fn still_absent(sid: &str, player: &str, generation: u64) -> bool { reg().lock().unwrap().get(&(sid.to_string(), player.to_string())) == Some(&generation) }
+pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
+    let Some(pool) = st.pool.as_ref() else { return };
+    let voided = match crate::lab::void_ranked(pool, sid).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed: {e}"); false } };
+    if voided {
+        let game = st.matches.lock().unwrap().remove(sid);
+        if let Some(g) = game {
+            #[cfg(any(test, feature = "local-hosted"))]
+            st.checkpoint.hosted_revoke_players(&g.players);
+            for p in g.players { let _ = st.tx.send(crate::Envelope { sender_id: p, message: crate::GameMessage::ActionRejected { entity_id: "match".into(), code: "MatchVoided".into() } }); }
+        }
+        clear(sid);
+    }
+}
 pub fn rival_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().keys().any(|(s, p)| s == sid && p != player) }
 pub fn is_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().contains_key(&(sid.to_string(), player.to_string())) }
 pub fn clear(sid: &str) { reg().lock().unwrap().retain(|(s, _), _| s != sid); }
