@@ -875,6 +875,46 @@ mod hosted_http_preparation_tests {
         srv.abort();
         let _ = service.shutdown().await;
     }
+    /// Manual local demo (ignored): hosted service + two seeded identities with saved lineups, static client from MEOW_DEMO_DIST,
+    /// tokens written to MEOW_DEMO_OUT. Port 18081. Local only.
+    #[tokio::test]
+    #[ignore="manual local demo server (DATABASE_URL, MEOW_DEMO_OUT, MEOW_DEMO_DIST)"]
+    async fn local_ranked_demo_server() {
+        std::env::set_var("MEOW_LAB", "1");
+        std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        for stmt in [include_str!("../migrations/20240312_init.sql"), include_str!("../migrations/20240322_rankings.sql"), include_str!("../migrations/20240325_teams_rosters.sql"), include_str!("../lab_schema.sql"), include_str!("../lab_equipment_schema.sql")] { let _ = sqlx::raw_sql(stmt).execute(&pool).await; }
+        crate::match_checkpoint::migrate(&pool).await.unwrap(); crate::club::migrate(&pool).await.unwrap(); crate::experimental_match_lease::migrate(&pool).await.unwrap();
+        crate::hosted_encounter::migrate(&pool).await.unwrap(); crate::pg_session_verifier::migrate(&pool).await.unwrap(); crate::rating_store::migrate(&pool).await.unwrap();
+        let names = ["demo_alba", "demo_bruno"];
+        for p in names {
+            sqlx::query("INSERT INTO lab_players(id) VALUES($1) ON CONFLICT DO NOTHING").bind(p).execute(&pool).await.unwrap();
+            let id: i32 = sqlx::query_scalar("INSERT INTO entities(shape_type,hp_gen,speed_gen,power_gen,energy_gen) VALUES('triangle',100,10,20,30) RETURNING id").fetch_one(&pool).await.unwrap();
+            sqlx::query("INSERT INTO lab_owned_units(entity_id,player_id) VALUES($1,$2)").bind(id).bind(p).execute(&pool).await.unwrap();
+            let chip = format!("{p}_c_{id}");
+            sqlx::query("INSERT INTO lab_class_chips(id,player_id,class) VALUES($1,$2,'triangle')").bind(&chip).bind(p).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO lab_chip_assignments(chip_id,entity_id,ability) VALUES($1,$2,'FiloEstocada')").bind(&chip).bind(id).execute(&pool).await.unwrap();
+            crate::club::ensure(&pool, p).await.unwrap();
+            { crate::club::save_lineup(&pool, p, vec![crate::preparation::TrialChoice { individual_id: id.to_string(), ability: crate::skills::SkillType::FiloEstocada }], 0).await.unwrap(); }
+            sqlx::query("INSERT INTO meow_private_accounts(account_id,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(format!("acc_{p}")).bind(p).execute(&pool).await.unwrap();
+        }
+        let service = HostedService::restore(url.clone()).await.unwrap();
+        let sessions = SessionRegistry::test_registry("http://127.0.0.1:18081");
+        let toks: Vec<(String, String)> = names.iter().map(|u| (u.to_string(), sessions.issue_test_session(u, Duration::from_secs(1200)))).collect();
+        std::fs::write(std::env::var("MEOW_DEMO_OUT").unwrap(), serde_json::to_string(&toks).unwrap()).unwrap();
+        let dist = std::env::var("MEOW_DEMO_DIST").unwrap();
+        async fn file(axum::Extension(dist): axum::Extension<String>, uri: axum::http::Uri) -> Response {
+            let name = uri.path().trim_start_matches('/').to_string();
+            if name.contains("..") || name.contains('\\') { return StatusCode::BAD_REQUEST.into_response(); }
+            let ct = if name.ends_with(".html") { "text/html" } else if name.ends_with(".js") { "text/javascript" } else if name.ends_with(".css") { "text/css" } else { "application/octet-stream" };
+            match std::fs::read(format!("{dist}/{name}")) { Ok(b) => ([(header::CONTENT_TYPE, ct)], b).into_response(), Err(_) => StatusCode::NOT_FOUND.into_response() }
+        }
+        let app = service.router(sessions).merge(axum::Router::new().fallback(file).layer(axum::Extension(dist)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:18081").await.unwrap();
+        let secs: u64 = std::env::var("MEOW_DEMO_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        let _ = tokio::time::timeout(Duration::from_secs(secs), axum::serve(listener, app)).await;
+    }
     async fn post_http(
         addr: std::net::SocketAddr,
         path: &str,

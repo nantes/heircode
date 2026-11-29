@@ -1,18 +1,20 @@
-// Local demo of rating display + presence queue. Simulation only: finding a pair never starts a match.
+// Local page for rating display + ranked queue: pair found -> ready with the saved lineup -> encounter created by the server.
+// Local/isolated only. The match screen itself (turns, frozen notice) is not part of this page.
 type Rating = { state: "ok"; rating: number; band: string; provisional_note: string | null; days_absent: number; grace_days_left: number; decayed_points: number } | { state: "unavailable"; reason: string };
-type Queue = { state: "not_queued" } | { state: "waiting"; waited_secs: number; window: number } | { state: "no_rival_now" } | { state: "disconnected" } | { state: "rival_left" } | { state: "pair_found"; rival_rating: number } | { state: "unavailable"; reason: string };
+type Queue = { state: "not_queued" } | { state: "waiting"; waited_secs: number; window: number } | { state: "no_rival_now" } | { state: "disconnected" } | { state: "rival_left" } | { state: "pair_found"; rival_rating: number; you_ready: boolean; rival_ready: boolean } | { state: "match_started"; match_id: string } | { state: "start_failed" } | { state: "unavailable"; reason: string };
 const root = document.getElementById("rq-root")!;
 Object.assign(document.body.style, { margin: "0", background: "#15181d", color: "#f1f3f6", font: "17px system-ui", lineHeight: "1.5" });
 Object.assign(root.style, { maxWidth: "560px", margin: "auto", padding: "24px" });
 const h = (tag: string, id?: string): any => { const e = document.createElement(tag); if (id) e.id = id; return e; };
 const title = h("h1"); title.textContent = "Meow · ranking y cola";
-const note = h("p"); note.textContent = "Demostración local. Encontrar rival no inicia ninguna partida.";
+const note = h("p"); note.textContent = "Versión local de prueba. Cuando los dos estén listos, el servidor crea el encuentro.";
 const ratingBox = h("section", "rq-rating"); const queueBox = h("section", "rq-queue"); queueBox.setAttribute("role", "status");
 const join = h("button", "rq-join"); join.textContent = "Buscar rival";
 const leave = h("button", "rq-leave"); leave.textContent = "Cancelar búsqueda";
-for (const b of [join, leave]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit" });
+const ready = h("button", "rq-ready"); ready.textContent = "Listo con mi alineación guardada"; ready.hidden = true;
+for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit" });
 for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#222833", padding: "16px", borderRadius: "8px", margin: "16px 0" });
-root.append(title, note, ratingBox, queueBox, join, leave);
+root.append(title, note, ratingBox, queueBox, join, leave, ready);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 function showRating(r: Rating) {
@@ -29,15 +31,30 @@ function showQueue(q: Queue, fromPoll = false) {
     no_rival_now: "No hay rival de rating parecido ahora. Podés volver a buscar más tarde.",
     rival_left: "Tu rival salió. Seguís en la cola y buscamos otro.",
     disconnected: "Se perdió la conexión mientras buscabas y saliste de la cola. Volvé a buscar.",
-    pair_found: q.state === "pair_found" ? `Rival encontrado (rating ${q.rival_rating}). Simulación: no se inicia partida; el inicio real depende del ciclo de vida de partidas.` : "",
+    pair_found: q.state === "pair_found" ? `Rival encontrado (rating ${q.rival_rating}). ${q.you_ready ? (q.rival_ready ? "Creando el encuentro…" : "Estás listo. Esperando a tu rival.") : (q.rival_ready ? "Tu rival ya está listo." : "Confirmá tu alineación guardada para empezar.")}` : "",
+    match_started: q.state === "match_started" ? `Encuentro ranked creado (${q.match_id}). Esta página todavía no abre la partida.` : "",
+    start_failed: "No se pudo crear el encuentro. Podés volver a confirmar.",
     unavailable: "Cola no disponible por ahora.",
   };
   queueBox.textContent = text[q.state] ?? "";
   queueBox.dataset.state = q.state;
-  join.disabled = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left"; leave.disabled = q.state !== "waiting" && q.state !== "pair_found" && q.state !== "rival_left";
+  join.disabled = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left" || q.state === "match_started"; leave.disabled = q.state !== "waiting" && q.state !== "pair_found" && q.state !== "rival_left" && q.state !== "match_started";
+  ready.hidden = q.state !== "pair_found"; ready.disabled = q.state === "pair_found" && q.you_ready;
 }
 async function refresh() { try { showQueue(await call("GET", "/me/queue"), true); } catch { queueBox.textContent = "Necesitás una sesión válida."; } }
 join.onclick = async () => { showQueue(await call("POST", "/me/queue")); };
 leave.onclick = async () => { showQueue(await call("DELETE", "/me/queue")); };
+ready.onclick = async () => {
+  ready.disabled = true;
+  try {
+    const roster = await call("GET", "/me/roster");
+    const choices = roster?.club?.saved_lineup;
+    if (!Array.isArray(choices) || choices.length === 0) { queueBox.textContent = "Guardá una alineación en tu plantel antes de confirmar."; ready.disabled = false; return; }
+    const r = await fetch("/me/queue/ready", { method: "POST", headers: json, credentials: "same-origin", body: JSON.stringify({ choices }) });
+    const body = await r.json().catch(() => ({ state: "start_failed" }));
+    showQueue(r.ok ? body : { state: "start_failed" });
+    if (!r.ok) ready.disabled = false;
+  } catch { queueBox.textContent = "Necesitás una sesión válida."; ready.disabled = false; }
+};
 void call("GET", "/me/rating").then(showRating).catch(() => { ratingBox.textContent = "Necesitás una sesión válida."; });
 void refresh(); setInterval(refresh, 3000);
