@@ -1626,7 +1626,7 @@ mod tests {
         // 3. idempotent retry: same request id, no second match
         let again = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "2222222222222222", &b, pick(&b), false).await;
         assert!(matches!(again, StartOutcome::IdempotentReady { .. }), "retry must reuse the match");
-        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_matches WHERE ranked").fetch_one(&pool).await.unwrap();
+        let total: i64 = sqlx::query_scalar("SELECT count(DISTINCT m.id) FROM lab_matches m JOIN lab_match_units u ON u.match_id=m.id WHERE m.ranked AND u.player_id IN ($1,$2)").bind(&a).bind(&b).fetch_one(&pool).await.unwrap();
         assert_eq!(total, 1);
         // 4. exclusion: either side already in an active match cannot be paired again
         let busy1 = start_ranked_pair(svc.state(), &a, Some(0), pick(&a), "3333333333333333", &c, pick(&c), false).await;

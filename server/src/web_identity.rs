@@ -220,6 +220,26 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
         queue_svc().join(player.id(),d.rating as f64,now);
         Json(serde_json::to_value(queue_svc().poll(player.id(),now)).unwrap_or_default()).into_response()
     }
+    /// Lock in a squad while paired. When both sides are ready, exactly one caller creates the ranked encounter (start_ranked_pair).
+    #[cfg(any(test,feature="local-hosted"))]
+    async fn queue_ready(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>,headers:axum::http::HeaderMap,body:axum::body::Bytes)->Response{
+        if let Err(r)=precheck_mutation(&state,&player,&headers){return r;}
+        #[derive(serde::Deserialize)]#[serde(deny_unknown_fields)]
+        struct ReadyInput{choices:Vec<crate::preparation::TrialChoice>}
+        let Ok(input)=serde_json::from_slice::<ReadyInput>(&body) else {return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"Invalid payload","code":"InvalidPayload"}))).into_response();};
+        if input.choices.is_empty()||input.choices.len()>3{return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"Elegí de uno a tres individuos","code":"InvalidSquadSize"}))).into_response();}
+        let now=now_secs();let q=queue_svc();
+        if !q.set_ready(player.id(),input.choices,now){return (StatusCode::CONFLICT,Json(serde_json::json!({"error":"No hay rival reservado","code":"NotPaired"}))).into_response();}
+        if let Some(claim)=q.claim_start(player.id()){
+            use crate::hosted_encounter::StartOutcome;
+            let r=crate::hosted_encounter::start_ranked_pair(&state,&claim.initiator,None,claim.initiator_choices.clone(),&claim.request_id,&claim.rival,claim.rival_choices.clone(),false).await;
+            match r{
+                StartOutcome::Created{match_id,..}|StartOutcome::IdempotentReady{match_id,..}=>q.finish_start(&claim,Ok(match_id)),
+                other=>{q.finish_start(&claim,Err(format!("{:?}",serde_json::to_value(&other).unwrap_or_default())));return (StatusCode::CONFLICT,Json(serde_json::json!({"state":"start_failed","detail":other}))).into_response();}
+            }
+        }
+        Json(serde_json::to_value(q.poll(player.id(),now)).unwrap_or_default()).into_response()
+    }
     #[cfg(any(test,feature="local-hosted"))]
     async fn queue_leave(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>,headers:axum::http::HeaderMap)->Response{
         if let Err(r)=precheck_mutation(&state,&player,&headers){return r;}
@@ -366,6 +386,7 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
         .route("/me/match",get(admission))
         .route("/me/rating",get(my_rating))
         .route("/me/queue",get(queue_status).post(queue_join).delete(queue_leave))
+        .route("/me/queue/ready",axum::routing::post(queue_ready))
         .route("/me/equipment",axum::routing::post(equip_action))
         .route("/me/club/action",axum::routing::post(club_action_route))
         .route("/me/lineup",axum::routing::post(save_lineup_route))
@@ -688,7 +709,87 @@ mod hosted_http_preparation_tests {
     use super::*;
     use crate::experimental_hosted_service::HostedService;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn http(addr:std::net::SocketAddr,path:&str,cookie:Option<&str>)->String {
+        let mut stream=tokio::net::TcpStream::connect(addr).await.unwrap();
+        let cookie=cookie.map(|s|format!("Cookie: {s}\r\n")).unwrap_or_default();
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{cookie}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut data=Vec::new();stream.read_to_end(&mut data).await.unwrap();String::from_utf8(data).unwrap()
+    }
 
+    /// Ranked human path over real HTTP on an isolated PG: two identities join the queue, get paired, lock squads, and the
+    /// encounter is created exactly once by one of the two calls; both see match_started; a second ready is refused.
+    #[tokio::test]
+    #[ignore="isolated PostgreSQL fixture"]
+    async fn http_ranked_queue_two_identities_pair_ready_and_start_once() {
+        std::env::set_var("MEOW_LAB", "1");
+        std::env::set_var("MEOW_LAB_EQUIPMENT", "1");
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        for stmt in [
+            include_str!("../migrations/20240312_init.sql"),
+            include_str!("../migrations/20240322_rankings.sql"),
+            include_str!("../migrations/20240325_teams_rosters.sql"),
+            include_str!("../lab_schema.sql"),
+            include_str!("../lab_equipment_schema.sql"),
+        ] {
+            let _ = sqlx::raw_sql(stmt).execute(&pool).await;
+        }
+        crate::match_checkpoint::migrate(&pool).await.unwrap();
+        crate::club::migrate(&pool).await.unwrap();
+        crate::experimental_match_lease::migrate(&pool).await.unwrap();
+        crate::hosted_encounter::migrate(&pool).await.unwrap();
+        crate::pg_session_verifier::migrate(&pool).await.unwrap();
+        crate::rating_store::migrate(&pool).await.unwrap();
+        let pfx = format!("http_rq_{}", rand::random::<u32>());
+        let (alice, bob) = (format!("{pfx}_alice"), format!("{pfx}_bob"));
+        let mut unit = std::collections::HashMap::new();
+        for p in [&alice, &bob] {
+            sqlx::query("INSERT INTO lab_players(id) VALUES($1)").bind(p).execute(&pool).await.unwrap();
+            let id: i32 = sqlx::query_scalar("INSERT INTO entities(shape_type,hp_gen,speed_gen,power_gen,energy_gen) VALUES('triangle',100,10,20,30) RETURNING id").fetch_one(&pool).await.unwrap();
+            sqlx::query("INSERT INTO lab_owned_units(entity_id,player_id) VALUES($1,$2)").bind(id).bind(p).execute(&pool).await.unwrap();
+            let chip = format!("{p}_c_{id}");
+            sqlx::query("INSERT INTO lab_class_chips(id,player_id,class) VALUES($1,$2,'triangle')").bind(&chip).bind(p).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO lab_chip_assignments(chip_id,entity_id,ability) VALUES($1,$2,'FiloEstocada')").bind(&chip).bind(id).execute(&pool).await.unwrap();
+            crate::club::ensure(&pool, p).await.unwrap();
+            unit.insert(p.clone(), id);
+        }
+        sqlx::query("INSERT INTO meow_private_accounts(account_id,owner_id) VALUES($1,$2),($3,$4)")
+            .bind(format!("acc_{alice}")).bind(&alice).bind(format!("acc_{bob}")).bind(&bob).execute(&pool).await.unwrap();
+        let service = HostedService::restore(url.clone()).await.unwrap();
+        let sessions = SessionRegistry::test_registry("https://meow.example");
+        let ca = format!("meow_session={}", sessions.issue_test_session(&alice, Duration::from_secs(120)));
+        let cb = format!("meow_session={}", sessions.issue_test_session(&bob, Duration::from_secs(120)));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let router = service.router(sessions.clone());
+        let srv = tokio::spawn(async move { axum::serve(l, router).await.unwrap(); });
+        let js = |b: &str| serde_json::from_str::<serde_json::Value>(b.trim()).unwrap_or(serde_json::Value::Null);
+        let ok = Some("https://meow.example"); let j = Some("application/json");
+        let (s1, b1) = post_http(addr, "/me/queue", ok, Some(&ca), j, "").await; assert_eq!(s1, 200, "{b1}");
+        let (s2, _) = post_http(addr, "/me/queue", ok, Some(&cb), j, "").await; assert_eq!(s2, 200);
+        let st = js(http(addr, "/me/queue", Some(&ca)).await.split_once("\r\n\r\n").unwrap().1);
+        assert_eq!(st["state"], "pair_found", "{st}");
+        let squad = |p: &String| format!("{{\"choices\":[{{\"individual_id\":\"{}\",\"ability\":\"FiloEstocada\"}}]}}", unit[p]);
+        // not paired / bad payload are refused
+        let (sx, _) = post_http(addr, "/me/queue/ready", ok, Some(&ca), j, "{\"choices\":[]}").await; assert_eq!(sx, 400);
+        let (sa, ba) = post_http(addr, "/me/queue/ready", ok, Some(&ca), j, &squad(&alice)).await; assert_eq!(sa, 200, "{ba}");
+        assert_eq!(js(&ba)["you_ready"], true);
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM lab_matches WHERE ranked").fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 0, "one side ready must not start anything");
+        let (sb, bb) = post_http(addr, "/me/queue/ready", ok, Some(&cb), j, &squad(&bob)).await; assert_eq!(sb, 200, "{bb}");
+        assert_eq!(js(&bb)["state"], "match_started", "{bb}");
+        let mid = js(&bb)["match_id"].as_str().unwrap().to_string();
+        let sa2 = js(http(addr, "/me/queue", Some(&ca)).await.split_once("\r\n\r\n").unwrap().1);
+        assert_eq!((sa2["state"].as_str(), sa2["match_id"].as_str()), (Some("match_started"), Some(mid.as_str())), "alice sees the same match");
+        let rows: Vec<(String, bool)> = sqlx::query_as("SELECT m.id, m.ranked FROM lab_matches m JOIN lab_match_units u ON u.match_id=m.id WHERE u.player_id IN ($1,$2) GROUP BY m.id, m.ranked").bind(&alice).bind(&bob).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows, vec![(mid.clone(), true)], "exactly one ranked encounter for the pair");
+        let sides: i64 = sqlx::query_scalar("SELECT count(DISTINCT player_id) FROM lab_match_units WHERE match_id=$1").bind(&mid).fetch_one(&pool).await.unwrap();
+        assert_eq!(sides, 2);
+        let (sr, _) = post_http(addr, "/me/queue/ready", ok, Some(&ca), j, &squad(&alice)).await;
+        assert_eq!(sr, 409, "a started pair cannot start again");
+        srv.abort();
+        let _ = service.shutdown().await;
+    }
     async fn post_http(
         addr: std::net::SocketAddr,
         path: &str,
