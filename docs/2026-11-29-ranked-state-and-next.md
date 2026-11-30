@@ -65,3 +65,31 @@ Each restore starts a fresh episode clock, so repeated crashes or restarts lengt
 - Reproduce kill/restart evidence (local, needs the harness dir with node_modules and embedded PG; copies of the scripts are kept next to this doc): `SC=<A|B|C|D|E|F|Q> [VOID=ms WIN=ms OFFSET=ms CRASH=settle_before_commit|settle_after_commit] node kill9.mjs`. Clean first: kill the demo server, `pg_ctl stop -m immediate` on /tmp/pgdemo, remove /tmp/.s.PGSQL.55442* and /tmp/demo-tokens2.json. F needs a `cfg(test)` build (it runs through `cargo test`), which is how the crash points stay out of normal builds.
 - Open and deliberately not worked on: band A after one win (product decision, alternatives sent to Main); external confirmed outage detection (needs a source of truth that does not exist locally); kill inside void_ranked / match start (same recovery pattern as settlement, little new coverage); reload during absence and restarts extending absence (registered, no policy change); persisting the queue (product proposal); promotion/relegation notice (preparable, not a priority).
 - Provisional local values, not approved: 45 s single window, 5 min restore margin, 24 h voided-notice retention, band_a_min 1600.
+
+## Map of the current direction: works / legacy / missing (30 Nov, 01:05)
+Direction in force (Ivan, 29 Nov, "Ok a todo"): one general ranking per user, A/B divisions starting in B, human PvP online between similarly ranked players, bots only as consequence-free practice, championships as an aspiration without a defined format, disconnect = frozen window then surrender.
+
+### Works (local, verified; evidence in the sections above)
+- Ranked human path: queue (similar rating) → pair → both confirm saved lineup → server creates the encounter → play → settlement (rating, deaths, chip destruction, locks) once, including crash/restart cases tested at settlement and mid-match.
+- Disconnect: frozen window, then surrender (survivors saved, fallen not revived); both absent: single 2-minute episode, annulled with no rating change.
+- Breed → infancy → train → adult → equip → ranked → permanent death with chip destroyed, with a bred unit through the real UI.
+- Lineage after losses (club actions on a real PG, deaths simulated by SQL, no UI): generation 2 and 3, rebuild refused with two or more living and opened below two, nobody revived.
+- Client: rival-away notice, queue-lost notice, ranked wording in the club panel.
+
+### Legacy or separate practice (not progress in the current direction)
+- League, cup and championship against scheduled opponents in the club, and the friendly mode, come from the earlier club/league design. They are separate practice or legacy and are not the progression path of the approved human ranking. Their code remains reachable; this has not been reconciled with the approved model.
+- `rebuild` (three base units when fewer than two live): inherited from the private pilot line (deployed 27 Nov per memory). No explicit approval or rejection from Ivan was found; keeping it is not a new decision. It is the only exit from a single survivor because breeding needs two.
+- Legacy local mode only relabelled (no behaviour change).
+
+### Limits of what was verified
+- Founders and chip inventory are seeded; no new-account onboarding flow was exercised.
+- Generation 3 is proven only through club actions on PG, not through the UI; no combat deaths in that test.
+- Whether inheritance improves stats is not measured and not promised.
+- Provisional local values, not approved: 45 s single window, 5 min restore margin, 24 h notice retention, band_a_min 1600.
+
+### Missing for a usable private version of the current direction
+1. Onboarding for a new account without seeded founders/chips (how the first units and chips arrive in the approved model). Not designed here.
+2. A clear single entry for the player: ranking as the main path, with legacy league/cup/friendly either removed from the main flow or labelled as practice. Product decision on scope; nothing changed.
+3. Two or more real accounts/devices exercising the queue end to end outside the local demo (identity, sessions, presence on real networks). Not available locally.
+4. Decisions already listed: band A after one win (alternatives sent to Main), persisting the queue, reload/restart extending absence, confirmed external outage detection.
+5. Promotion/relegation notice in the result screen (preparable; depends on item 4).
