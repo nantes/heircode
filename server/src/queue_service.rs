@@ -130,6 +130,16 @@ impl QueueService {
         let k = key(&claim.initiator, &claim.rival);
         s.starting.remove(&k);
         s.ready.remove(&claim.initiator); s.ready.remove(&claim.rival);
+        if result.is_err() {
+            // A member who left while the start was in flight leaves no entry behind; do not keep a pair with a ghost.
+            let a_in = s.entries.iter().any(|e| e.user == claim.initiator);
+            let b_in = s.entries.iter().any(|e| e.user == claim.rival);
+            if !(a_in && b_in) {
+                s.pairs.retain(|(a, b)| key(a, b) != k);
+                if a_in { s.rival_left.insert(claim.initiator.clone()); }
+                if b_in { s.rival_left.insert(claim.rival.clone()); }
+            }
+        }
         if let Ok(id) = result {
             s.seq += 1;
             s.pairs.retain(|(a, b)| key(a, b) != k);
@@ -177,6 +187,21 @@ mod tests {
     const T: i64 = 1_800_000_000;
     fn svc() -> QueueService { QueueService::default() }
 
+    #[test]
+    fn leaving_while_the_start_is_in_flight_and_failing_does_not_strand_the_rival() {
+        // AG review F-06: pair kept after the leaver's entry is gone, rival stuck in PairFound forever.
+        let s = svc();
+        s.join("a", 1500.0, T); s.join("b", 1520.0, T);
+        assert!(matches!(s.poll("a", T + 1), View::PairFound { .. }));
+        assert!(s.set_ready("a", sq("1"), T + 2));
+        assert!(s.set_ready("b", sq("2"), T + 2));
+        let claim = s.claim_start("a").expect("both ready");
+        s.leave("b");
+        s.finish_start(&claim, Err("start failed".into()));
+        s.check_invariants();
+        assert_eq!(s.poll("a", T + 3), View::RivalLeft);
+        assert!(matches!(s.poll("a", T + 4), View::Waiting { .. }), "rival is queued again, not paired with a ghost");
+    }
     #[test]
     fn two_close_players_pair_far_one_waits_stale_is_disconnected_and_max_wait_gives_no_rival() {
         let s = svc();
