@@ -240,3 +240,32 @@ fn hotseat_duel(){
   if m.get(&sid).is_none(){println!("RESULTADO: {}",over.unwrap_or("partida cerrada".into()));break}
  }
 }
+
+/// LOCAL MEASUREMENT PACKAGE (ignored by default). Gene grid, real `process_action`, practice policy on both sides.
+/// Env: GRID_OUT (csv path), GRID_LEVELS (default "0,1,2"), GRID_PAIRS (1 = also two-gene changes), GRID_REPS (default 1).
+/// Each cell is played in 4 variants (swap positions x second side moves first) to remove seat bias.
+/// Measures combat effect of genes with automatic policy only. Not market value, not balance against humans.
+#[test]#[ignore="measurement package: run explicitly"]
+fn grid_batch1(){
+ use std::io::Write;
+ let out=std::env::var("GRID_OUT").unwrap_or_else(|_|"/tmp/grid_batch1.csv".into());
+ let levels:Vec<usize>=std::env::var("GRID_LEVELS").unwrap_or_else(|_|"0,1,2".into()).split(',').map(|s|s.parse().unwrap()).collect();
+ let pairs=std::env::var("GRID_PAIRS").as_deref()==Ok("1");
+ let reps:usize=std::env::var("GRID_REPS").ok().map(|s|s.parse().unwrap()).unwrap_or(1);
+ // levels per gene (index 0 = base): hp, speed, power, energy
+ let table:[[f64;5];4]=[[100.,110.,120.,135.,150.],[10.,14.,18.,24.,30.],[20.,25.,30.,36.,40.],[30.,33.,36.,40.,45.]];
+ let mut cands:Vec<(String,G)>=Vec::new();
+ for &l0 in &levels{for &l1 in &levels{for &l2 in &levels{for &l3 in &levels{
+  let nz=[l0,l1,l2,l3].iter().filter(|&&l|l>0).count();
+  if nz>if pairs{2}else{1}{continue}
+  cands.push((format!("{l0}{l1}{l2}{l3}"),(table[0][l0] as i32,table[1][l1],table[2][l2],table[3][l3])));
+ }}}}
+ let mut f=std::fs::File::create(&out).unwrap();
+ writeln!(f,"cell,rep,swap_pos,b_first,a_hp,a_speed,a_power,a_energy,b_hp,b_speed,b_power,b_energy,winner,a_alive,a_hp_left,b_alive,b_hp_left,actions").unwrap();
+ let mut n=0;
+ for (name,g) in &cands{for rep in 0..reps{for swap in [false,true]{for bf in [false,true]{
+  let r=duel_with(*g,REBUILT,swap,bf);
+  writeln!(f,"{name},{rep},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",swap as u8,bf as u8,g.0,g.1,g.2,g.3,REBUILT.0,REBUILT.1,REBUILT.2,REBUILT.3,r.0,r.1,r.2,r.3,r.4,r.5).unwrap();n+=1;
+ }}}}
+ println!("GRID wrote {n} duels from {} cells to {out}",cands.len());
+}
