@@ -79,6 +79,27 @@ pub async fn close_due_season(pool: &PgPool, now: i64, scfg: &crate::season::Sea
     close_season(pool, last_finished, scfg, rcfg).await.map(Some)
 }
 
+/// Season progress for one player: matches played, matches still needed, when the season closes (UTC seconds), and the band
+/// the close would give today (None when the player is not eligible yet or fewer than `min_eligible` players qualify).
+/// Reads every rating row once (private scale); it writes nothing.
+pub async fn season_info(pool: &PgPool, user_id: &str, now: i64, scfg: &crate::season::SeasonConfig, rcfg: &RatingConfig) -> Result<serde_json::Value, sqlx::Error> {
+    use crate::season::{season_close, SeasonEntry};
+    let rows: Vec<(String, f64, f64, String, i32, i32)> = sqlx::query_as("SELECT user_id, visible, rd, COALESCE(band,'B'), season_matches, inactive_seasons FROM user_ratings ORDER BY user_id").fetch_all(pool).await?;
+    let idx = season_index(now, SEASON_ANCHOR_UTC, scfg.season_days);
+    let ends = SEASON_ANCHOR_UTC + (idx + 1) * scfg.season_days * 86_400;
+    let me = rows.iter().position(|r| r.0 == user_id);
+    let matches = me.map(|i| rows[i].4).unwrap_or(0);
+    let entries: Vec<SeasonEntry> = rows.iter().enumerate().map(|(i, r)| SeasonEntry { id: i as u64, band: if r.3 == "A" { Band::A } else { Band::B }, rating: r.1, rd: r.2, matches: r.4 as u32, inactive_seasons: r.5 as u32 }).collect();
+    let eligible = entries.iter().filter(|e| e.matches >= scfg.min_matches).count();
+    let projected = match me {
+        Some(i) if matches as u32 >= scfg.min_matches && eligible >= scfg.min_eligible => {
+            Some(if season_close(&entries, scfg, rcfg)[i].band == Band::A { "A" } else { "B" })
+        }
+        _ => None,
+    };
+    Ok(serde_json::json!({"matches": matches, "min_matches": scfg.min_matches, "ends_at_utc": ends, "eligible": eligible, "min_eligible": scfg.min_eligible, "projected_band": projected, "before_first_season": idx < 0}))
+}
+
 /// The stored band of a player (B when unrated).
 pub async fn load_band(pool: &PgPool, user_id: &str) -> Result<Band, sqlx::Error> {
     let r: Option<(Option<String>,)> = sqlx::query_as("SELECT band FROM user_ratings WHERE user_id=$1").bind(user_id).fetch_optional(pool).await?;
@@ -378,5 +399,28 @@ mod tests {
         let sm: i32 = sqlx::query_scalar("SELECT season_matches FROM user_ratings WHERE user_id=$1").bind(&a).fetch_one(&p).await.unwrap();
         assert_eq!(sm, 1);
         for u in [&a, &b] { cleanup(&p, u).await; }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL (DATABASE_URL), fresh database"]
+    async fn season_info_reports_progress_and_projection_without_writing() {
+        let p = pool().await;
+        for t in ["season_history", "season_closes", "rating_applied_matches", "user_ratings"] { sqlx::query(&format!("DELETE FROM {t}")).execute(&p).await.unwrap(); }
+        for i in 0..40 {
+            sqlx::query("INSERT INTO user_ratings (user_id, visible, rd, sigma, last_valid_match_utc, version, band, season_matches) VALUES ($1,$2,80,0.06,$3,5,'B',$4)")
+                .bind(format!("p{i:02}")).bind(1790.0 - 20.0 * i as f64).bind(T0).bind(if i == 39 { 3 } else { 12 }).execute(&p).await.unwrap();
+        }
+        let (scfg, rcfg) = (crate::season::SeasonConfig::default(), RatingConfig::default());
+        let now = SEASON_ANCHOR_UTC + 3 * DAY;
+        let top = season_info(&p, "p00", now, &scfg, &rcfg).await.unwrap();
+        assert_eq!((top["projected_band"].as_str(), top["matches"].as_i64()), (Some("A"), Some(12)));
+        assert_eq!(top["ends_at_utc"].as_i64(), Some(SEASON_ANCHOR_UTC + 56 * DAY));
+        assert_eq!(season_info(&p, "p20", now, &scfg, &rcfg).await.unwrap()["projected_band"].as_str(), Some("B"));
+        let low = season_info(&p, "p39", now, &scfg, &rcfg).await.unwrap();
+        assert!(low["projected_band"].is_null() && low["matches"].as_i64() == Some(3), "not eligible yet: no projection");
+        assert!(season_info(&p, "nobody", now, &scfg, &rcfg).await.unwrap()["projected_band"].is_null());
+        let v: i64 = sqlx::query_scalar("SELECT max(version) FROM user_ratings").fetch_one(&p).await.unwrap();
+        assert_eq!(v, 5, "read only");
+        for t in ["user_ratings"] { sqlx::query(&format!("DELETE FROM {t}")).execute(&p).await.unwrap(); }
     }
 }

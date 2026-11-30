@@ -198,7 +198,9 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
         let Some(pool)=state.pool.as_ref() else {return unavailable("no_database");};
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs() as i64).unwrap_or(0);
         match crate::rating_store::read_display(pool,player.id(),now,&crate::rating::RatingConfig::default()).await{
-            Ok(d)=>Json(crate::rating_store::display_json(&d)).into_response(),
+            Ok(d)=>{let mut j=crate::rating_store::display_json(&d);
+                if let Ok(si)=crate::rating_store::season_info(pool,player.id(),now,&crate::season::SeasonConfig::default(),&crate::rating::RatingConfig::default()).await{j["season"]=si;}
+                Json(j).into_response()},
             Err(_)=>unavailable("rating_unavailable"),
         }
     }
