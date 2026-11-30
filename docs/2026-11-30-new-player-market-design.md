@@ -45,3 +45,10 @@ Every design or data change must stay compatible with the market. Check this for
 - Ledger: any future token movement is append-only rows; do not store a mutable balance as the only truth.
 - Rating stays on the player, not the unit.
 - Provisioning (`provision_player`) is where the take-3-or-tokens choice attaches.
+
+## Deferred package for the AG loop (Ivan, 30 Nov 11:47): "no tenemos que hacerlo, agregalo al loop de AG cuando toque"
+Do NOT run now. When the market is resumed: Colab preferred (existing credits, no purchases, no paid LLMs), AG if Colab does not work (large package with header NEW/EXISTING window + folder).
+- Batch 1: gene grid through `server/src/duel_probe.rs` (real `process_action`, practice policy on both sides). Each gene at 3-5 levels, one at a time vs the base unit 100/10/20/30, then pairs; swap sides and first turn; N per cell. CSV per match: both gene sets, winner, survivors, remaining HP, actions. Measures combat effect of genes only, with automatic policy; not market value, not balance with humans.
+- Gaps: perk not measurable in the probe (unconfirmed whether the engine models it); damage dealt/taken, kills, ticks alive and ratings at play time are not recorded today.
+- Known risk: Colab sessions were blocked before by Google re-verification needing Ivan's SMS code.
+- Optional recording (not done, not cheap): additive columns on `lab_outcome_units` written in the finalize transaction (damage, kills, ticks alive, ratings, ranked flag). Touches the crash-safe settlement path and needs engine fields to be confirmed first.
