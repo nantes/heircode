@@ -128,3 +128,40 @@ async fn born_from_carrier_parents_inherits_only_a_parent_mutation(){
  }
  assert!(some>0&&none>0,"about half should carry: {some} carry, {none} do not");
 }
+
+/// Cycle closure after losses, through the real club actions: second and third generation from survivors, and the
+/// rebuild rule that only opens with fewer than two living units and never revives anyone.
+#[tokio::test]
+#[ignore="isolated club PostgreSQL fixture"]
+async fn breeding_continues_after_losses_and_rebuild_only_below_two_living(){
+ let pool=sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+ club::migrate(&pool).await.unwrap();
+ let player=format!("clubtest_{}",rand::random::<u64>());sqlx::query("INSERT INTO lab_players(id)VALUES($1)").bind(&player).execute(&pool).await.unwrap();let mut ids=vec![];
+ for k in["triangle","square","circle"]{let id:i32=sqlx::query_scalar("INSERT INTO entities(shape_type,hp_gen,speed_gen,power_gen,energy_gen)VALUES($1,100,10,20,30)RETURNING id").bind(k).fetch_one(&pool).await.unwrap();ids.push(id);sqlx::query("INSERT INTO lab_owned_units(entity_id,player_id)VALUES($1,$2)").bind(id).bind(&player).execute(&pool).await.unwrap();}
+ club::ensure(&pool,&player).await.unwrap();
+ let adv=|n:usize|{let pool=pool.clone();let player=player.clone();async move{for _ in 0..n{let d=club::load(&pool,&player).await.unwrap().unwrap().day;club::act(&pool,&player,"advance",None,None,None,d).await.unwrap();}}};
+ let day=||{let pool=pool.clone();let player=player.clone();async move{club::load(&pool,&player).await.unwrap().unwrap().day}};
+ let kill=|id:i32|{let pool=pool.clone();async move{sqlx::query("UPDATE lab_owned_units SET life_state='dead' WHERE entity_id=$1").bind(id).execute(&pool).await.unwrap();}};
+ let gen=|id:i32|{let pool=pool.clone();async move{sqlx::query_scalar::<_,i32>("SELECT generation FROM entities WHERE id=$1").bind(id).fetch_one(&pool).await.unwrap()}};
+ let alive=|| {let pool=pool.clone();let player=player.clone();async move{sqlx::query_scalar::<_,i32>("SELECT entity_id FROM lab_owned_units WHERE player_id=$1 AND life_state='alive' ORDER BY entity_id").bind(player).fetch_all(&pool).await.unwrap()}};
+ // founders are born at day 0 with adult_at 4 in a fresh club? make them adult and rested first
+ adv(6).await;
+ // generation 2 from two founders
+ let d=day().await;club::act(&pool,&player,"breed",Some(ids[0]),Some(ids[1]),None,d).await.unwrap();
+ let child2=*alive().await.iter().find(|i|!ids.contains(i)).unwrap();assert_eq!(gen(child2).await,2);
+ // losses: two founders die permanently; survivors = founder 3 and the infant child
+ kill(ids[0]).await;kill(ids[1]).await;
+ let d=day().await;
+ assert!(club::act(&pool,&player,"rebuild",None,None,None,d).await.is_err(),"rebuild refused with two living");
+ assert!(club::act(&pool,&player,"breed",Some(ids[2]),Some(child2),None,d).await.is_err(),"infant child cannot breed yet");
+ adv(6).await;let d=day().await;
+ club::act(&pool,&player,"breed",Some(ids[2]),Some(child2),None,d).await.unwrap();
+ let child3=*alive().await.iter().find(|i|!ids.contains(i)&&**i!=child2).unwrap();assert_eq!(gen(child3).await,3);
+ let parents:(Option<i32>,Option<i32>)=sqlx::query_as("SELECT parent_a_id,parent_b_id FROM entities WHERE id=$1").bind(child3).fetch_one(&pool).await.unwrap();assert_eq!({let mut p=vec![parents.0.unwrap(),parents.1.unwrap()];p.sort();p},{let mut p=vec![ids[2],child2];p.sort();p});
+ // lose everyone except the newborn: rebuild opens, gives three generation-1 units, revives nobody
+ kill(ids[2]).await;kill(child2).await;
+ let d=day().await;club::act(&pool,&player,"rebuild",None,None,None,d).await.unwrap();
+ let now=alive().await;assert_eq!(now.len(),4);let dead:i64=sqlx::query_scalar("SELECT count(*) FROM lab_owned_units WHERE player_id=$1 AND life_state='dead'").bind(&player).fetch_one(&pool).await.unwrap();assert_eq!(dead,4);
+ let fresh:Vec<i32>=now.iter().copied().filter(|i|*i!=child3).collect();for f in &fresh{assert_eq!(gen(*f).await,1);}
+ println!("CYCLE: gen2 from founders; after 2 deaths gen3 from survivor+child; rebuild refused with 2 living, allowed with 1, 4 dead stay dead, 3 fresh gen-1 added PASS");
+}
