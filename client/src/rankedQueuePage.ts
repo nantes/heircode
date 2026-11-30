@@ -25,9 +25,12 @@ async function call(method: string, path: string) { const r = await fetch(path, 
 function showRating(r: Rating) {
   if (r.state !== "ok") { ratingBox.textContent = "Rating no disponible por ahora."; return; }
   const decay = r.decayed_points > 0 ? ` Perdiste ${r.decayed_points} puntos por ${r.days_absent} días sin jugar.` : r.grace_days_left > 0 ? ` Te quedan ${r.grace_days_left} días de gracia sin perder puntos.` : "";
-  ratingBox.textContent = `Rating ${r.rating} · banda ${r.band}.${decay}${r.provisional_note ? " " + r.provisional_note : ""}`;
+  ratingBox.textContent = `Rating ${r.rating} · banda ${r.band}.${decay}${r.provisional_note ? " " + r.provisional_note : ""}${r.provisional_note && r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""}`;
 }
+let noLineup = false; let lastQ: Queue = { state: "not_queued" };
+function applyJoin() { if (noLineup && lastQ.state === "not_queued") join.disabled = true; }
 function showQueue(q: Queue, fromPoll = false) {
+  lastQ = q;
   // The server reports no_rival_now / disconnected once; keep that message until the player acts again.
   if (fromPoll && q.state === "not_queued" && (queueBox.dataset.state === "no_rival_now" || queueBox.dataset.state === "disconnected" || queueBox.dataset.state === "lost_place")) return;
   // A poll that finds nobody queued after we were searching or paired means the server no longer holds our place
@@ -50,6 +53,7 @@ function showQueue(q: Queue, fromPoll = false) {
   join.disabled = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left" || q.state === "match_started"; leave.disabled = q.state !== "waiting" && q.state !== "pair_found" && q.state !== "rival_left" && q.state !== "match_started";
   open.hidden = q.state !== "match_started"; open.style.display = q.state === "match_started" ? "inline-block" : "none";
   ready.hidden = q.state !== "pair_found"; ready.disabled = q.state === "pair_found" && q.you_ready;
+  applyJoin();
 }
 // First-run guidance: ranked needs a saved lineup. Read-only; the roster page does the actual preparation.
 async function showNext() {
@@ -57,7 +61,7 @@ async function showNext() {
     const roster = await call("GET", "/me/roster");
     const lineup = roster?.club?.saved_lineup;
     const missing = !Array.isArray(lineup) || lineup.length === 0;
-    next.hidden = !missing;
+    next.hidden = !missing; noLineup = missing; if (!missing && lastQ.state === "not_queued") join.disabled = false; applyJoin();
     next.textContent = missing ? "Antes de jugar el ranking: en tu plantel equipá habilidades y guardá una alineación de uno a tres individuos. Después volvé acá y buscá rival." : "";
   } catch { next.hidden = true; }
 }

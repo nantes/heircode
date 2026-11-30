@@ -73,6 +73,7 @@ pub async fn run() {
     let service = HostedService::restore(cfg.database_url.clone()).await.expect("Private HostedService restore failed");
     let pool = service.pool().clone();
     crate::pg_session_verifier::migrate(&pool).await.expect("Session verifier migration failed");
+    crate::rating_store::migrate(&pool).await.expect("Rating store migration failed");
     crate::private_session_exchange::migrate(&pool).await.expect("Private session exchange migration failed");
     crate::private_password::migrate(&pool).await.expect("Private password migration failed");
     if let (Ok(pw), Ok(acct), Ok(owner)) = (std::env::var("MEOW_OWNER_PASSWORD"), std::env::var("MEOW_OWNER_ACCOUNT"), std::env::var("MEOW_OWNER_PLAYER")) {

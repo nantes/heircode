@@ -54,3 +54,9 @@ Correction: the parent selects only list recovered parents (client filter on fat
 
 ## Real redemption check (30 Nov, local, TLS proxy)
 Fresh PG, real binary, `--private-provision` then `--private-issue`, local TLS proxy with a self-signed cert for the configured origin, real Chrome. Credential redeemed through `POST /session/exchange` from the page origin: 204, session cookie set. `/ranked-queue.html` as a new player shows: "Rating no disponible por ahora", "No estás en la cola", the equip-first hint, "Buscar rival" enabled, link "Mi plantel". The roster page shows "Cuenta verificada: <owner> · Sesión privada", day 0, 3 alive. Observations only, nothing changed: a new player with no rating sees "Rating no disponible por ahora" (no mention of division B); "Buscar rival" is enabled before a lineup is saved (what the server does on that click is not verified here). Script: `/downloads/redeem.mjs`; captures in `/downloads/rq-redeem-shots`.
+
+## Fixes after the redemption check (30 Nov, local)
+- Cause found for "Rating no disponible por ahora" on a new player: the private runner never ran `rating_store::migrate`, so `user_ratings` did not exist and `/me/rating` answered unavailable. It was not a product wording issue. Fix: `rating_store::migrate` added to `private_hosted_runner.rs` (idempotent `CREATE TABLE IF NOT EXISTS`). Not covered by any test before: the migration was only called from tests. Settlement of a ranked match on the private runner would have hit the same missing tables (not run to confirm).
+- New player now sees "Rating 1500 · banda B ... Los jugadores nuevos empiezan en la banda B." (approved fact: players start in B).
+- "Buscar rival" is disabled until a lineup is saved, and enabled again after saving (verified: provisioned accounts save a lineup and pair).
+- Harness note: `prov-e2e.mjs` now opens the roster with `&roster=1` (the first-load redirect to the ranking page had broken it).
