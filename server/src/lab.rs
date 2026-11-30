@@ -132,6 +132,8 @@ pub async fn finalize(pool: &sqlx::PgPool, sid: &str, final_state: &GameState, m
         if stored!=serialized{return Err("conflicting finalization".into());}
         return serde_json::from_value(stored["message"].clone()).map_err(|e|e.to_string());
     }
+    // A voided match released its locks; applying a result now would kill units that may already be in another match.
+    if status=="voided" {return Err("match was voided; terminal result refused".into());}
     let participants=sqlx::query("SELECT entity_id,player_id FROM lab_match_units WHERE match_id=$1 ORDER BY entity_id").bind(sid).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
     if participants.len()!=final_state.entities.len(){return Err("unit snapshot mismatch".into());}
     let mut ids=std::collections::HashSet::new();let mut casualties=Vec::new();
@@ -202,6 +204,9 @@ pub async fn void_ranked(pool: &sqlx::PgPool, sid: &str, reason: &str) -> Result
     let row:Option<(String,bool)>=sqlx::query_as("SELECT state,COALESCE((to_jsonb(lab_matches)->>'ranked')::boolean,false) FROM lab_matches WHERE id=$1 FOR UPDATE").bind(sid).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     let Some((state,ranked))=row else {return Ok(false)};
     if state!="active"||!ranked {return Ok(false);}
+    // A decided terminal result is already staged: it must settle, not be voided.
+    let has_table:bool=sqlx::query_scalar("SELECT to_regclass('public.lab_pending_results') IS NOT NULL").fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if has_table{let staged:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lab_pending_results WHERE match_id=$1)").bind(sid).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;if staged{return Ok(false);}}
     sqlx::query("UPDATE lab_matches SET state='voided',outcome=$2,voided_at=now() WHERE id=$1").bind(sid).bind(serde_json::json!({"voided":true,"reason":reason})).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM lab_unit_locks WHERE match_id=$1").bind(sid).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
@@ -232,13 +237,13 @@ async fn finalize_pending_row(pool:&sqlx::PgPool,sid:&str,final_state:serde_json
 
 pub async fn recover(pool:&sqlx::PgPool)->Result<usize,String>{
     let rows=sqlx::query("SELECT match_id,final_state,message FROM lab_pending_results WHERE NOT effects_applied ORDER BY match_id").fetch_all(pool).await.map_err(|e|e.to_string())?;
-    let mut count=0;
+    let mut count=0;let mut first_err:Option<String>=None;
+    // One failing row must not leave the others unsettled: try all, then report the first failure.
     for row in rows {
         let sid:String=row.get("match_id");
-        finalize_pending_row(pool,&sid,row.get("final_state"),row.get("message")).await?;
-        count+=1;
+        match finalize_pending_row(pool,&sid,row.get("final_state"),row.get("message")).await{Ok(())=>count+=1,Err(e)=>{if first_err.is_none(){first_err=Some(format!("{sid}: {e}"));}}}
     }
-    Ok(count)
+    match first_err{Some(e)=>Err(e),None=>Ok(count)}
 }
 
 /// Settle a single pending terminal match if present in `lab_pending_results`.

@@ -26,6 +26,46 @@ mod integration_tests {
         let owner=state.teams[1].player_id.clone();let ids:Vec<_>=state.teams[1].entities.iter().map(|e|&e.id).collect();
         GameMessage::GameOver{winner_id:state.teams[0].player_id.clone(),score:0,surrender:Some(crate::messages::SurrenderOutcome{player_id:owner,survivors:state.entities.iter().filter(|e|ids.contains(&&e.id)&&e.hp>0).map(|e|e.id.clone()).collect(),casualties:state.entities.iter().filter(|e|ids.contains(&&e.id)&&e.hp<=0).map(|e|e.id.clone()).collect(),reward_penalty_pending_balance:true,roster_persisted:false})}
     }
+    /// AG review F-01 and F-10 (verified by reading the code first): a voided match must refuse a late terminal result,
+    /// a staged terminal result must refuse a void, and one failing pending row must not leave the others unsettled.
+    #[tokio::test]
+    #[ignore = "requires an isolated laboratory PostgreSQL fixture"]
+    async fn void_and_staged_result_exclude_each_other_and_recover_continues_past_a_failure() {
+        let pool=sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+        sqlx::query("ALTER TABLE lab_matches ADD COLUMN IF NOT EXISTS ranked BOOLEAN NOT NULL DEFAULT FALSE").execute(&pool).await.unwrap();
+        sqlx::query("ALTER TABLE lab_matches ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ").execute(&pool).await.unwrap();
+        crate::hosted_encounter::migrate(&pool).await.unwrap();
+        crate::rating_store::migrate(&pool).await.unwrap();
+        let prep=|suffix:&'static str|{let pool=pool.clone();async move{
+            let (sid,mut st,_)=fixture(&pool,suffix).await;
+            st.entities[3].hp=0;st.entities[4].hp=0;st.entities[5].hp=0;let r=receipt(&st);
+            sqlx::query("UPDATE lab_matches SET ranked=TRUE WHERE id=$1").bind(&sid).execute(&pool).await.unwrap();(sid,st,r)}};
+        let life=|sid:String|{let pool=pool.clone();async move{sqlx::query_scalar::<_,String>("SELECT o.life_state FROM lab_owned_units o JOIN lab_match_units u ON u.entity_id=o.entity_id WHERE u.match_id=$1 ORDER BY o.entity_id").bind(sid).fetch_all(&pool).await.unwrap()}};
+        let state_of=|sid:String|{let pool=pool.clone();async move{sqlx::query_scalar::<_,String>("SELECT state FROM lab_matches WHERE id=$1").bind(sid).fetch_one(&pool).await.unwrap()}};
+        // A. staged result, then void: the void is refused, the staged result still settles.
+        let (sa,sta,ra)=prep("f01a").await;
+        stage(&pool,&sa,&sta,&ra).await.unwrap();
+        assert_eq!(void_ranked(&pool,&sa,"test").await.unwrap(),false,"a staged result must not be voided");
+        assert_eq!(state_of(sa.clone()).await,"active");
+        recover(&pool).await.unwrap();
+        assert_eq!(state_of(sa.clone()).await,"completed");
+        // B. void first, then a late result: refused, units untouched, locks stay released.
+        let (sb,stb,rb)=prep("f01b").await;
+        assert!(void_ranked(&pool,&sb,"test").await.unwrap());
+        let err=finalize(&pool,&sb,&stb,&rb,false).await;
+        assert!(err.is_err(),"late result on a voided match must be refused");
+        assert_eq!(state_of(sb.clone()).await,"voided");
+        assert!(life(sb.clone()).await.iter().all(|l|l=="alive"),"no unit may die from a voided match");
+        // C. a pending row that cannot settle (voided match) must not block a good one.
+        stage(&pool,&sb,&stb,&rb).await.unwrap();
+        let (sc,stc,rc)=prep("f10c").await;
+        stage(&pool,&sc,&stc,&rc).await.unwrap();
+        let res=recover(&pool).await;
+        assert!(res.is_err(),"the failing row is still reported");
+        assert_eq!(state_of(sc.clone()).await,"completed","the good row settled despite the bad one");
+        sqlx::query("DELETE FROM lab_pending_results WHERE match_id=$1").bind(&sb).execute(&pool).await.unwrap();
+    }
+
     /// Ranked settlement inside lab::finalize: exactly once, replay-safe, rolled back with the rest on failure, never for unflagged matches.
     #[tokio::test]
     #[ignore = "requires an isolated laboratory PostgreSQL fixture"]
@@ -432,4 +472,5 @@ mod integration_tests {
    for player in &players{sqlx::query("DELETE FROM lab_owned_units WHERE player_id=$1").bind(player).execute(&pool).await.unwrap();sqlx::query("DELETE FROM lab_players WHERE id=$1").bind(player).execute(&pool).await.unwrap();}for id in ids{sqlx::query("DELETE FROM entities WHERE id=$1").bind(id).execute(&pool).await.unwrap();}
   }
  }
+
 }
