@@ -63,3 +63,8 @@ Rule (Ivan, 30 Nov 11:47-11:48): heavy compute goes to Colab with existing credi
 - Determinism: repeating a cell gives identical results (checked, 0 differences in 60 duels), so GRID_REPS adds nothing. Volume must come from wider grids (finer levels, 3 and 4 gene combos, other opponents than the base unit), not repetition. Levels are currently a fixed table in the test; make them configurable when launching.
 - Limits: genes only, automatic policy; no perk, no human decisions; not market value, not balance against humans. Damage/kills/ticks per unit still not recorded.
 - Hook: results feed the stats+perk value base; unit identity and snapshot stay unchanged.
+
+## Delivery rules (Ivan, 30 Nov 11:54)
+- Colab has no queue: send work directly when it is time.
+- AG has its own worker that picks the best option among what it receives. Every AG package starts with a short pitch on why it is the best option: what Ivan's project gains if AG takes it first (impact, prior evidence, cost, risk if postponed), then the header NEW/EXISTING window + folder. Packages are large, never crumbs.
+- Pitch draft for batch 1 (use only if Colab fails): Impact: first measured value curve per stat, the base for pricing synthetics and for balance. Evidence: the test runs and writes CSV locally (452 duels in 2.2 s, deterministic, sample included). Cost: CPU only, no paid services. Risk if postponed: market pricing and stat balance stay guesses. Scope is genes only with automatic policy; no perk, no humans.
