@@ -1,6 +1,7 @@
 // Local page for rating display + ranked queue: pair found -> ready with the saved lineup -> encounter created by the server.
 // Local/isolated only. The match screen itself (turns, frozen notice) is not part of this page.
-type Rating = { state: "ok"; rating: number; band: string; provisional_note: string | null; days_absent: number; grace_days_left: number; decayed_points: number } | { state: "unavailable"; reason: string };
+type Season = { matches: number; min_matches: number; ends_at_utc: number; eligible: number; min_eligible: number; projected_band: string | null; last_season: { band_before: string; band_after: string; matches: number } | null };
+type Rating = { state: "ok"; rating: number; band: string; provisional_note: string | null; days_absent: number; grace_days_left: number; decayed_points: number; season?: Season } | { state: "unavailable"; reason: string };
 type Queue = { state: "not_queued" } | { state: "waiting"; waited_secs: number; window: number } | { state: "no_rival_now" } | { state: "disconnected" } | { state: "rival_left" } | { state: "pair_found"; rival_rating: number; you_ready: boolean; rival_ready: boolean } | { state: "match_started"; match_id: string } | { state: "start_failed" } | { state: "unavailable"; reason: string };
 const root = document.getElementById("rq-root")!;
 Object.assign(document.body.style, { margin: "0", background: "#15181d", color: "#f1f3f6", font: "17px system-ui", lineHeight: "1.5" });
@@ -25,7 +26,14 @@ async function call(method: string, path: string) { const r = await fetch(path, 
 function showRating(r: Rating) {
   if (r.state !== "ok") { ratingBox.textContent = "Rating no disponible por ahora."; return; }
   const decay = r.decayed_points > 0 ? ` Perdiste ${r.decayed_points} puntos por ${r.days_absent} días sin jugar.` : r.grace_days_left > 0 ? ` Te quedan ${r.grace_days_left} días de gracia sin perder puntos.` : "";
-  ratingBox.textContent = `Rating ${r.rating} · banda ${r.band}.${decay}${r.provisional_note ? " " + r.provisional_note : ""}${r.provisional_note && r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""}`;
+  ratingBox.textContent = `Rating ${r.rating} · banda ${r.band}.${decay}${r.provisional_note ? " " + r.provisional_note : ""}${r.provisional_note && r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""} La banda solo cambia al cierre de temporada.`;
+  const se = r.season; if (!se) return;
+  const line = (id: string, text: string) => { const d = document.createElement("div"); d.id = id; d.textContent = text; ratingBox.appendChild(d); };
+  const need = Math.max(0, se.min_matches - se.matches);
+  const proj = need > 0 ? `te faltan ${need} partidas para poder cambiar de banda.` : se.projected_band ? `si cerrara hoy, quedarías en banda ${se.projected_band}.` : `aún no hay jugadores clasificados suficientes (${se.eligible}/${se.min_eligible}) para cambiar bandas.`;
+  line("season-current", `Temporada actual: ${se.matches}/${se.min_matches} partidas, cierra el ${new Date(se.ends_at_utc * 1000).toISOString().slice(0, 10)} (UTC); ${proj}`);
+  const ls = se.last_season;
+  if (ls) line("season-last", `Temporada anterior: ${ls.band_before === "B" && ls.band_after === "A" ? "subiste a la banda A" : ls.band_before === "A" && ls.band_after === "B" ? "bajaste a la banda B" : `seguiste en la banda ${ls.band_after}`} (${ls.matches} partidas jugadas).`);
 }
 let noLineup = false; let lastQ: Queue = { state: "not_queued" };
 function applyJoin() { if (noLineup && lastQ.state === "not_queued") join.disabled = true; }

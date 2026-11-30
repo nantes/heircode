@@ -56,7 +56,7 @@ async fn bootstrap(pool: &sqlx::PgPool) -> Result<(), String> {
 }
 
 pub async fn run() {
-    assert!(std::env::args().any(|a| a == "--private-hosted" || a == "--private-provision" || a == "--private-issue" || a == "--private-set-password"), "private hosted requires an explicit flag");
+    assert!(std::env::args().any(|a| a == "--private-hosted" || a == "--private-close-season" || a == "--private-provision" || a == "--private-issue" || a == "--private-set-password"), "private hosted requires an explicit flag");
     // The database password can be supplied separately (MEOW_DB_PASSWORD) so that no full connection
     // string with a secret has to be composed by hand: "{PASSWORD}" in DATABASE_URL is replaced, percent-encoded.
     if let (Ok(url), Ok(pw)) = (std::env::var("DATABASE_URL"), std::env::var("MEOW_DB_PASSWORD")) {
@@ -111,6 +111,13 @@ pub async fn run() {
         crate::club::migrate(&pool).await.expect("club migration failed");
         crate::provisioning::provision_player(&pool, acct, owner).await.expect("provisioning failed");
         println!("provisioned {acct} -> {owner}: 3 starting units, 3 class chips, club");
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--private-close-season") {
+        // Operator command: closes season ID with the real, idempotent close (a replay changes nothing).
+        let Some(id) = args.get(i + 1).and_then(|v| v.parse::<i64>().ok()) else { panic!("usage: --private-close-season SEASON_ID") };
+        let out = crate::rating_store::close_season(&pool, id, &crate::season::SeasonConfig::default(), &crate::rating::RatingConfig::default()).await.expect("season close failed");
+        println!("season {id}: {out:?}");
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--private-issue") {

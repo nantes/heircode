@@ -727,7 +727,7 @@ async fn main() {
     }
 
     #[cfg(feature="private-hosted")]
-    if std::env::args().any(|a| a == "--private-hosted" || a == "--private-issue" || a == "--private-provision" || a == "--private-set-password") {
+    if std::env::args().any(|a| a == "--private-hosted" || a == "--private-issue" || a == "--private-provision" || a == "--private-close-season" || a == "--private-set-password") {
         private_hosted_runner::run().await;
         return;
     }
