@@ -74,6 +74,22 @@ pub async fn run() {
     let pool = service.pool().clone();
     crate::pg_session_verifier::migrate(&pool).await.expect("Session verifier migration failed");
     crate::rating_store::migrate(&pool).await.expect("Rating store migration failed");
+    {
+        // Seasons repeat without end: close the latest finished season at start and then check hourly (idempotent).
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            let (scfg, rcfg) = (crate::season::SeasonConfig::default(), crate::rating::RatingConfig::default());
+            loop {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                match crate::rating_store::close_due_season(&pool, now, &scfg, &rcfg).await {
+                    Ok(Some(crate::rating_store::SeasonClose::Closed { players, eligible })) => eprintln!("season closed: {players} players, {eligible} eligible"),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("season close failed (will retry): {e}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
     crate::private_session_exchange::migrate(&pool).await.expect("Private session exchange migration failed");
     crate::private_password::migrate(&pool).await.expect("Private password migration failed");
     if let (Ok(pw), Ok(acct), Ok(owner)) = (std::env::var("MEOW_OWNER_PASSWORD"), std::env::var("MEOW_OWNER_ACCOUNT"), std::env::var("MEOW_OWNER_PLAYER")) {
