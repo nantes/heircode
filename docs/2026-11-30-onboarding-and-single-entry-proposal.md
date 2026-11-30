@@ -60,3 +60,17 @@ Fresh PG, real binary, `--private-provision` then `--private-issue`, local TLS p
 - New player now sees "Rating 1500 · banda B ... Los jugadores nuevos empiezan en la banda B." (approved fact: players start in B).
 - "Buscar rival" is disabled until a lineup is saved, and enabled again after saving (verified: provisioned accounts save a lineup and pair).
 - Harness note: `prov-e2e.mjs` now opens the roster with `&roster=1` (the first-load redirect to the ranking page had broken it).
+
+## AG review of the ranked loop (30 Nov): verification by me against the code
+AG read part of the package (it arrived truncated), so these are claims until checked.
+- F-01 confirmed, fixed (lab.rs: void refused over a staged result; late result refused on a voided match). Test `void_and_staged_result_exclude_each_other...`; the staged-then-void path reproduced pre-fix.
+- F-10 confirmed, fixed (recover tries every row, reports the first failure).
+- F-02 confirmed, fixed (queue request id mixes a per-instance value; test reproduced pre-fix).
+- F-06 confirmed, fixed (a failed start with a member who left dissolves the pair; test reproduced pre-fix).
+- F-04 confirmed by reading, fixed: episode insert is atomic with the absence, a void only happens while somebody is still absent, a stale episode is dropped. Unit test covers the decision helper; the full both-absent scenario suite (6 scenarios) still passes. The race itself was not reproduced with real timing.
+- F-05 partly: a failed void is now retried (technical 5 s pause) while the episode is current. Not exercised with an injected database failure. The other half (failure in the 45 s surrender path) is not checked.
+- F-03: not a bug by the proposal. Scenario 3 of the both-absent suite encodes it on purpose ("si vuelven los dos sigue; si no, se anula"). The edge AG describes (one returns, the other stays away, annulled instead of surrender) is a product edge; not changed.
+- F-07: not confirmed. `/me/queue` polling already calls `match_ended` when the match is no longer active (web_identity.rs:224).
+- F-08: not confirmed by reading. `checkpoint_typed` locks the checkpoint row `FOR UPDATE` first, which serializes the writers before the pending-result read.
+- F-09: lock order on the ranked path is consistent (initiator is the smaller id). Cross-path deadlock and bot/private validation not confirmed. Not tested.
+Product: the "rival disconnected" notice is cleared when the result is final (client/src/main.ts handleGameOver); verified in Chrome real after a surrender settlement.

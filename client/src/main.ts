@@ -818,6 +818,8 @@ dock.append(controls);document.getElementById("app")?.append(dock);{const hint=d
   }
 
   private handleGameOver(payload: Extract<GameMessage, {type: "GameOver"}>["payload"],draw=false) {
+    // The pause notice about the rival no longer applies once the result is final; the result panel says what happened.
+    const staleRivalNotice=document.getElementById("hosted-rival-notice");if(staleRivalNotice)staleRivalNotice.textContent="";
     if (this.waitingText) this.waitingText.setVisible(false);
 
     const { winner_id, score } = payload;
