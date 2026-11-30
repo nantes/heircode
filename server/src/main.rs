@@ -35,6 +35,7 @@ pub mod load_test;
 pub mod lab;
 mod lab_equipment;
 mod rating;
+mod season;
 mod rating_store;
 mod rating_queue;
 mod queue_service;
