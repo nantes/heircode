@@ -1545,6 +1545,9 @@ if(AUTHENTICATED_CLIENT){
   authenticatedSession=session;app.style.maxWidth="576px";app.textContent="";startGame();
  }).catch(async error=>{
   if(error instanceof HostedAdmissionError&&error.state==="waiting"){
+   // The ranking is the first screen of a browser session when there is no match to resume; the roster stays one link away (?roster=1).
+   {let landed=true;try{landed=sessionStorage.getItem("meow-landed")==="1";if(!landed)sessionStorage.setItem("meow-landed","1");}catch{landed=true;}
+    if(!landed&&!new URLSearchParams(location.search).has("roster")){location.replace("/ranked-queue.html");return;}}
    try{
     const meResp=await fetch("/me",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10_000)});
     if(!meResp.ok)throw new Error(meResp.status===401?"Session required":"Account check failed");

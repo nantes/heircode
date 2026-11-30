@@ -17,7 +17,9 @@ for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#22
 const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/?hosted=1"; open.hidden = true; 
 Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", background: "#e8c25a", color: "#15181d", borderRadius: "4px", textDecoration: "none", boxSizing: "border-box" }); open.style.display = "none";
 const next = h("div", "rq-next"); Object.assign(next.style, { margin: "8px 0", color: "#e8c25a" }); next.hidden = true;
-root.append(title, note, ratingBox, queueBox, next, join, leave, ready, open);
+const roster = h("a", "rq-roster"); roster.textContent = "Mi plantel (criar, entrenar, equipar, alineación)"; roster.href = "/?hosted=1&roster=1";
+Object.assign(roster.style, { display: "inline-block", margin: "12px 0 0 0", color: "#bff2ff" });
+root.append(title, note, ratingBox, queueBox, next, join, leave, ready, open, h("br"), roster);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 function showRating(r: Rating) {

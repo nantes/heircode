@@ -42,3 +42,8 @@ One ranking per user, A/B divisions, start in B; no calendar fixtures; human PvP
 
 ### Provisioned account, real client, end to end (local)
 Demo server flag `MEOW_DEMO_PROVISIONED=1` makes the two demo players come from `provision_player` instead of seeding (script prov-e2e.mjs). Observed: 3 units and 3 chips each; ranking page shows the next-step hint; in the real club panel each player assigns a chip, includes a unit and saves the lineup; the hint disappears; both join the queue, are paired, confirm, the server creates the ranked encounter and both open the board (turn 0, own units 100 HP 4 AP). The match was not played to the end here; settlement, deaths and re-breeding were verified in earlier sections. Captures in /downloads/rq-provisioned-shots.
+
+### Ranking as first screen (client only, local)
+- First load of `/` in a browser session with no match to resume goes to `/ranked-queue.html` (sessionStorage `meow-landed`); the ranking page has "Mi plantel" linking to `/?hosted=1&roster=1`, which opens the club panel. Later visits to `/` in the same session open the club panel as before. A player with an active match is not redirected (admission "ready" opens the board).
+- Real client check (kill9.mjs SC=L, capture L1-landing-ranking.png): first visit lands on the ranking page; the roster link opens the club panel; the second visit stays on the club panel.
+- Legacy modes: the club panel already folds league/cup/friendly into a collapsed block titled as local bot mode not counting for the ranking (earlier cleanup). No flag was needed; nothing removed.
