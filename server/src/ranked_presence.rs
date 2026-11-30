@@ -56,16 +56,26 @@ pub fn restore_extra() -> std::time::Duration {
 pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String) { arm_absence_ex(st, sid, who, std::time::Duration::ZERO, false) }
 /// `restored`: the absence exists because this process just restored the encounter (own restart), recorded as the annulment reason.
 pub fn arm_absence_ex(st: std::sync::Arc<crate::AppState>, sid: String, who: String, extra: std::time::Duration, restored: bool) {
-    let generation = mark_absent(&sid, &who);
-    if absent_count(&sid) >= 2 {
-        let ep = { let mut e = episodes().lock().unwrap(); if e.contains_key(&sid) { None } else { let g = GEN.fetch_add(1, Ordering::SeqCst); e.insert(sid.clone(), g); reasons().lock().unwrap().insert(sid.clone(), if restored { RESTART } else { ABSENT_BOTH }); Some(g) } };
-        if let Some(ep) = ep {
-            let (st2, sid2) = (st.clone(), sid.clone());
-            tokio::spawn(async move {
-                tokio::time::sleep(void_window() + extra).await;
-                if episodes().lock().unwrap().get(&sid2) == Some(&ep) { void_encounter(&st2, &sid2).await; }
-            });
-        }
+    // Insert the absence and decide on the episode under the same registry lock, so a player who reconnects in between
+    // cannot leave an episode behind with nobody absent (AG F-04). Lock order: registry, then episodes.
+    let (generation, ep) = {
+        let mut r = reg().lock().unwrap();
+        let generation = *r.entry((sid.clone(), who.clone())).or_insert_with(|| GEN.fetch_add(1, Ordering::SeqCst));
+        let count = r.keys().filter(|(s, _)| *s == sid).count();
+        let ep = if count >= 2 { let mut e = episodes().lock().unwrap(); if e.contains_key(&sid) { None } else { let g = GEN.fetch_add(1, Ordering::SeqCst); e.insert(sid.clone(), g); reasons().lock().unwrap().insert(sid.clone(), if restored { RESTART } else { ABSENT_BOTH }); Some(g) } } else { None };
+        (generation, ep)
+    };
+    if let Some(ep) = ep {
+        let (st2, sid2) = (st.clone(), sid.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(void_window() + extra).await;
+            // A failed void (for example a transient database error) is retried while the episode is still current.
+            while should_void(&sid2, ep) {
+                if void_encounter(&st2, &sid2).await { break; }
+                tokio::time::sleep(VOID_RETRY).await;
+            }
+            drop_stale_episode(&sid2, ep);
+        });
     }
     tokio::spawn(async move {
         tokio::time::sleep(window()).await;
@@ -75,6 +85,15 @@ pub fn arm_absence_ex(st: std::sync::Arc<crate::AppState>, sid: String, who: Str
             clear(&sid);
         }
     });
+}
+/// Technical retry pause after a failed void attempt (not a game rule).
+const VOID_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// The episode ends in an annulment only while it is the current one and somebody is still away. If both are back, nothing is voided.
+pub fn should_void(sid: &str, ep: u64) -> bool { episodes().lock().unwrap().get(sid) == Some(&ep) && absent_count(sid) > 0 }
+/// Removes an episode that ended without a void (both back), so it cannot suppress a later single-absence surrender.
+fn drop_stale_episode(sid: &str, ep: u64) {
+    let mut e = episodes().lock().unwrap();
+    if e.get(sid) == Some(&ep) && absent_count(sid) == 0 { e.remove(sid); reasons().lock().unwrap().remove(sid); }
 }
 /// After a restart (or adopting an orphan) nobody is connected to the restored ranked encounters: every human without a live
 /// socket gets the same window to come back, then surrenders. Without this a restored ranked match could stay active forever.
@@ -91,10 +110,11 @@ pub async fn arm_unattended(st: &std::sync::Arc<crate::AppState>) {
 }
 
 pub fn still_absent(sid: &str, player: &str, generation: u64) -> bool { reg().lock().unwrap().get(&(sid.to_string(), player.to_string())) == Some(&generation) }
-pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
-    let Some(pool) = st.pool.as_ref() else { return };
+/// Returns false only when the void attempt failed and may be retried.
+pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) -> bool {
+    let Some(pool) = st.pool.as_ref() else { return true };
     let reason = reasons().lock().unwrap().get(sid).copied().unwrap_or(ABSENT_BOTH);
-    let voided = match crate::lab::void_ranked(pool, sid, reason).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed for {sid}: {e}"); false } };
+    let voided = match crate::lab::void_ranked(pool, sid, reason).await { Ok(v) => v, Err(e) => { eprintln!("void_ranked failed for {sid}: {e}"); return false; } };
     if voided {
         clear(sid);
         let game = st.matches.lock().unwrap().remove(sid);
@@ -104,6 +124,7 @@ pub async fn void_encounter(st: &std::sync::Arc<crate::AppState>, sid: &str) {
         }
         clear(sid);
     }
+    true
 }
 pub fn rival_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().keys().any(|(s, p)| s == sid && p != player) }
 pub fn is_absent(sid: &str, player: &str) -> bool { reg().lock().unwrap().contains_key(&(sid.to_string(), player.to_string())) }
@@ -114,6 +135,23 @@ pub fn clear_all() { reg().lock().unwrap().clear(); episodes().lock().unwrap().c
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_episode_with_nobody_absent_never_voids_and_is_dropped() {
+        // AG F-04 (race A): both absent starts an episode, both reconnect, the episode must not annul a live match.
+        let sid = "lab_presence_episode_race";
+        clear(sid);
+        mark_absent(sid, "a"); mark_absent(sid, "b");
+        episodes().lock().unwrap().insert(sid.to_string(), 77);
+        assert!(should_void(sid, 77));
+        mark_present(sid, "a");
+        assert!(should_void(sid, 77), "one still away: annul as proposed");
+        // the late insert after both reconnected: registry empty, episode left behind
+        clear(sid);
+        episodes().lock().unwrap().insert(sid.to_string(), 78);
+        assert!(!should_void(sid, 78), "nobody absent: must not void");
+        drop_stale_episode(sid, 78);
+        assert!(!both_absent_episode(sid), "a stale episode must not suppress a later single-absence surrender");
+    }
     #[test]
     fn freeze_resume_and_stale_timer_semantics() {
         let sid = "lab_presence_unit";
