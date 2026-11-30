@@ -16,7 +16,8 @@ for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px"
 for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#222833", padding: "16px", borderRadius: "8px", margin: "16px 0" });
 const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/?hosted=1"; open.hidden = true; 
 Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", background: "#e8c25a", color: "#15181d", borderRadius: "4px", textDecoration: "none", boxSizing: "border-box" }); open.style.display = "none";
-root.append(title, note, ratingBox, queueBox, join, leave, ready, open);
+const next = h("div", "rq-next"); Object.assign(next.style, { margin: "8px 0", color: "#e8c25a" }); next.hidden = true;
+root.append(title, note, ratingBox, queueBox, next, join, leave, ready, open);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 function showRating(r: Rating) {
@@ -48,6 +49,16 @@ function showQueue(q: Queue, fromPoll = false) {
   open.hidden = q.state !== "match_started"; open.style.display = q.state === "match_started" ? "inline-block" : "none";
   ready.hidden = q.state !== "pair_found"; ready.disabled = q.state === "pair_found" && q.you_ready;
 }
+// First-run guidance: ranked needs a saved lineup. Read-only; the roster page does the actual preparation.
+async function showNext() {
+  try {
+    const roster = await call("GET", "/me/roster");
+    const lineup = roster?.club?.saved_lineup;
+    const missing = !Array.isArray(lineup) || lineup.length === 0;
+    next.hidden = !missing;
+    next.textContent = missing ? "Antes de jugar el ranking: en tu plantel equipá habilidades y guardá una alineación de uno a tres individuos. Después volvé acá y buscá rival." : "";
+  } catch { next.hidden = true; }
+}
 async function refresh() { try { showQueue(await call("GET", "/me/queue"), true); } catch { queueBox.textContent = "Necesitás una sesión válida."; } }
 join.onclick = async () => { showQueue(await call("POST", "/me/queue")); };
 leave.onclick = async () => { showQueue(await call("DELETE", "/me/queue")); };
@@ -64,4 +75,4 @@ ready.onclick = async () => {
   } catch { queueBox.textContent = "Necesitás una sesión válida."; ready.disabled = false; }
 };
 void call("GET", "/me/rating").then(showRating).catch(() => { ratingBox.textContent = "Necesitás una sesión válida."; });
-void refresh(); setInterval(refresh, 3000);
+void refresh(); void showNext(); setInterval(refresh, 3000); setInterval(showNext, 15000);

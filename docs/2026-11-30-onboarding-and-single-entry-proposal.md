@@ -33,3 +33,9 @@ One ranking per user, A/B divisions, start in B; no calendar fixtures; human PvP
 - Isolated PG test: provision → account has 3 units, 3 chips, one club, no rating row, band B; second call refused.
 - Real client: invitation → ranking page shows next step → equip → save lineup → queue joins; two fresh accounts pair and play once. Two real devices are still outside local reach.
 - Not covered: onboarding copy, theme text (AI, not cats) and the in-world meaning of breeding and rebuild remain open.
+
+## Implemented 30 Nov (local, no deploy)
+- `server/src/provisioning.rs` `provision_player(account, owner)` and operator flag `--private-provision ACCOUNT OWNER` (before `--private-issue`): one transaction creates the player, three base units (triangle, square, circle; genes 100/10/20/30), one class chip each and the account mapping, then the club via `club::ensure`. It refuses an existing owner or account and invalid ids with no partial rows. No HTTP endpoint. No rating row (unrated 1500, band B).
+- Test `provisioning_creates_the_starting_set_equal_to_rebuild_and_refuses_existing` (isolated PG): passes; checks equality with what `rebuild` creates (units, chips, life values).
+- Ranking page: when no lineup is saved it shows the next step (equip, save lineup of one to three, come back). Real client check: hidden when the lineup exists; visible with the text when cleared. Screenshot N-ranking-next-step.png.
+- Not done: making the ranking page the first screen after login (the game page `/` is today's landing), hiding legacy league/cup/friendly behind a flag, and a full real-client run from a provisioned account (equip, save, queue, play). Those are the next chained items.

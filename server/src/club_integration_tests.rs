@@ -165,3 +165,37 @@ async fn breeding_continues_after_losses_and_rebuild_only_below_two_living(){
  let fresh:Vec<i32>=now.iter().copied().filter(|i|*i!=child3).collect();for f in &fresh{assert_eq!(gen(*f).await,1);}
  println!("CYCLE: gen2 from founders; after 2 deaths gen3 from survivor+child; rebuild refused with 2 living, allowed with 1, 4 dead stay dead, 3 fresh gen-1 added PASS");
 }
+
+/// Operator provisioning replaces fixtures: a new participant gets the same starting set `rebuild` creates, one club, an
+/// account mapping and no rating row; an existing participant is never touched.
+#[tokio::test]
+#[ignore="isolated club PostgreSQL fixture"]
+async fn provisioning_creates_the_starting_set_equal_to_rebuild_and_refuses_existing(){
+ let pool=sqlx::PgPool::connect(&std::env::var("DATABASE_URL").unwrap()).await.unwrap();
+ club::migrate(&pool).await.unwrap();crate::pg_session_verifier::migrate(&pool).await.unwrap();crate::rating_store::migrate(&pool).await.unwrap();
+ let tag=rand::random::<u32>();let (acct,owner)=(format!("acc-{tag}"),format!("own-{tag}"));
+ crate::provisioning::provision_player(&pool,&acct,&owner).await.unwrap();
+ let units:Vec<(String,f64,f64,f64,f64,i32)>=sqlx::query_as("SELECT e.shape_type,e.hp_gen,e.speed_gen,e.power_gen,e.energy_gen,e.generation FROM lab_owned_units o JOIN entities e ON e.id=o.entity_id WHERE o.player_id=$1 ORDER BY e.id").bind(&owner).fetch_all(&pool).await.unwrap();
+ assert_eq!(units.iter().map(|u|u.0.as_str()).collect::<Vec<_>>(),vec!["triangle","square","circle"]);
+ assert!(units.iter().all(|u|(u.1,u.2,u.3,u.4,u.5)==(100.,10.,20.,30.,1)));
+ let chips:Vec<String>=sqlx::query_scalar("SELECT class FROM lab_class_chips WHERE player_id=$1 AND NOT destroyed ORDER BY class").bind(&owner).fetch_all(&pool).await.unwrap();assert_eq!(chips,vec!["circle","square","triangle"]);
+ let mapped:i64=sqlx::query_scalar("SELECT count(*) FROM meow_private_accounts WHERE account_id=$1 AND owner_id=$2 AND NOT disabled").bind(&acct).bind(&owner).fetch_one(&pool).await.unwrap();assert_eq!(mapped,1);
+ let c=club::load(&pool,&owner).await.unwrap().unwrap();assert_eq!(c.units.len(),3);
+ let rated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_ratings WHERE user_id=$1)").bind(&owner).fetch_one(&pool).await.unwrap();assert!(!rated,"no rating row: unrated start");
+ // parity with rebuild: a player with no units that rebuilds gets the same units, chips and life values
+ let other=format!("own-rb-{tag}");sqlx::query("INSERT INTO lab_players(id)VALUES($1)").bind(&other).execute(&pool).await.unwrap();club::ensure(&pool,&other).await.unwrap();
+ let d=club::load(&pool,&other).await.unwrap().unwrap().day;club::act(&pool,&other,"rebuild",None,None,None,d).await.unwrap();
+ let ru:Vec<(String,f64,f64,f64,f64,i32)>=sqlx::query_as("SELECT e.shape_type,e.hp_gen,e.speed_gen,e.power_gen,e.energy_gen,e.generation FROM lab_owned_units o JOIN entities e ON e.id=o.entity_id WHERE o.player_id=$1 ORDER BY e.id").bind(&other).fetch_all(&pool).await.unwrap();assert_eq!(ru,units);
+ let rc:Vec<String>=sqlx::query_scalar("SELECT class FROM lab_class_chips WHERE player_id=$1 AND NOT destroyed ORDER BY class").bind(&other).fetch_all(&pool).await.unwrap();assert_eq!(rc,chips);
+ let life=|c:&club::Club|c.units.iter().map(|u|(u.adult_at-u.born,u.dies_at-u.adult_at,u.formation,u.learned.len())).collect::<Vec<_>>();
+ let c2=club::load(&pool,&other).await.unwrap().unwrap();assert_eq!(life(&c),life(&c2),"same life values as rebuild");
+ // refusals leave everything as it was
+ let before=serde_json::to_value(club::load(&pool,&owner).await.unwrap().unwrap()).unwrap();
+ assert!(crate::provisioning::provision_player(&pool,&acct,&owner).await.is_err());
+ assert!(crate::provisioning::provision_player(&pool,&format!("{acct}x"),&owner).await.is_err());
+ assert!(crate::provisioning::provision_player(&pool,&acct,&format!("{owner}x")).await.is_err());
+ assert!(crate::provisioning::provision_player(&pool,"a b","ok-owner").await.is_err());
+ assert_eq!(before,serde_json::to_value(club::load(&pool,&owner).await.unwrap().unwrap()).unwrap());
+ let n:i64=sqlx::query_scalar("SELECT count(*) FROM lab_players WHERE id IN($1,$2)").bind(format!("{owner}x")).bind("ok-owner").fetch_one(&pool).await.unwrap();assert_eq!(n,0,"refused calls create nothing");
+ println!("PROVISION: 3 base units, 3 chips, club, mapping, no rating row; equal to rebuild; existing/invalid refused with no partial rows PASS");
+}

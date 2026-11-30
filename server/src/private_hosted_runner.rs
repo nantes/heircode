@@ -56,7 +56,7 @@ async fn bootstrap(pool: &sqlx::PgPool) -> Result<(), String> {
 }
 
 pub async fn run() {
-    assert!(std::env::args().any(|a| a == "--private-hosted" || a == "--private-issue" || a == "--private-set-password"), "private hosted requires an explicit flag");
+    assert!(std::env::args().any(|a| a == "--private-hosted" || a == "--private-provision" || a == "--private-issue" || a == "--private-set-password"), "private hosted requires an explicit flag");
     // The database password can be supplied separately (MEOW_DB_PASSWORD) so that no full connection
     // string with a secret has to be composed by hand: "{PASSWORD}" in DATABASE_URL is replaced, percent-encoded.
     if let (Ok(url), Ok(pw)) = (std::env::var("DATABASE_URL"), std::env::var("MEOW_DB_PASSWORD")) {
@@ -87,6 +87,13 @@ pub async fn run() {
         let password = std::fs::read_to_string(&path).expect("password file unreadable");
         crate::private_password::set_password(&pool, acct, owner, password.trim_end_matches(['\r', '\n'])).await.expect("set password failed");
         println!("password set for {acct}");
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--private-provision") {
+        let (Some(acct), Some(owner)) = (args.get(i + 1), args.get(i + 2)) else { panic!("usage: --private-provision ACCOUNT OWNER (new participant with the three starting units; refuses an existing one)") };
+        crate::club::migrate(&pool).await.expect("club migration failed");
+        crate::provisioning::provision_player(&pool, acct, owner).await.expect("provisioning failed");
+        println!("provisioned {acct} -> {owner}: 3 starting units, 3 class chips, club");
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--private-issue") {

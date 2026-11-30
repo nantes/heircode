@@ -11,6 +11,7 @@ mod web_identity;
 mod pg_session_verifier;
 #[cfg(any(test,feature="local-hosted"))]
 mod private_session_exchange;
+mod provisioning;
 #[cfg(feature="private-hosted")]
 mod private_password;
 #[cfg(any(test,feature="local-hosted"))]
