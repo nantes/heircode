@@ -19,7 +19,70 @@ pub const MIGRATION_APPLIED: &str = "CREATE TABLE IF NOT EXISTS rating_applied_m
 
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(MIGRATION).execute(pool).await?;
-    sqlx::query(MIGRATION_APPLIED).execute(pool).await.map(|_| ())
+    sqlx::query(MIGRATION_APPLIED).execute(pool).await?;
+    for q in MIGRATION_SEASON { sqlx::query(q).execute(pool).await?; }
+    Ok(())
+}
+
+/// Season columns and tables. Existing players keep the band they had (derived once from the rating at migration time,
+/// while the column is still NULL); rows created afterwards default to B. Nothing here changes a band by itself.
+pub const MIGRATION_SEASON: [&str; 7] = [
+ "ALTER TABLE user_ratings ADD COLUMN IF NOT EXISTS band TEXT",
+ "UPDATE user_ratings SET band = CASE WHEN visible >= 1600 THEN 'A' ELSE 'B' END WHERE band IS NULL",
+ "ALTER TABLE user_ratings ALTER COLUMN band SET DEFAULT 'B'",
+ "ALTER TABLE user_ratings ADD COLUMN IF NOT EXISTS season_matches INTEGER NOT NULL DEFAULT 0",
+ "ALTER TABLE user_ratings ADD COLUMN IF NOT EXISTS inactive_seasons INTEGER NOT NULL DEFAULT 0",
+ "CREATE TABLE IF NOT EXISTS season_closes (season_id BIGINT PRIMARY KEY, closed_at TIMESTAMPTZ NOT NULL DEFAULT now(), players INTEGER NOT NULL, eligible INTEGER NOT NULL)",
+ "CREATE TABLE IF NOT EXISTS season_history (season_id BIGINT NOT NULL, user_id TEXT NOT NULL, rating_before DOUBLE PRECISION NOT NULL, rating_after DOUBLE PRECISION NOT NULL, band_before TEXT NOT NULL, band_after TEXT NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY (season_id, user_id))",
+];
+
+/// Season 0 starts at this UTC instant (a Monday 00:00). Seasons repeat without end, `season_days` apart.
+pub const SEASON_ANCHOR_UTC: i64 = 1_796_601_600;
+
+/// Index of the season that contains `now` (negative before the anchor). Pure.
+pub fn season_index(now: i64, anchor: i64, season_days: i64) -> i64 { (now - anchor).div_euclid(season_days.max(1) * 86_400) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeasonClose { Closed { players: usize, eligible: usize }, AlreadyClosed }
+
+/// Closes season `season_id` exactly once, in one transaction: a transaction-level advisory lock serializes closers,
+/// the `season_closes` row is the idempotency marker (a replay changes nothing), all rating rows are locked in id order,
+/// `season::season_close` decides, history is appended, and bands/ratings/counters are written with version+1.
+pub async fn close_season(pool: &PgPool, season_id: i64, scfg: &crate::season::SeasonConfig, rcfg: &RatingConfig) -> Result<SeasonClose, sqlx::Error> {
+    use crate::season::{season_close, SeasonEntry};
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7771001)").execute(&mut *tx).await?;
+    let rows: Vec<(String, f64, f64, String, i32, i32, i64)> = sqlx::query_as("SELECT user_id, visible, rd, COALESCE(band,'B'), season_matches, inactive_seasons, version FROM user_ratings ORDER BY user_id FOR UPDATE")
+        .fetch_all(&mut *tx).await?;
+    let marker = sqlx::query("INSERT INTO season_closes (season_id, players, eligible) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(season_id).bind(rows.len() as i32).bind(rows.iter().filter(|r| r.4 as u32 >= scfg.min_matches).count() as i32).execute(&mut *tx).await?.rows_affected();
+    if marker == 0 { tx.rollback().await?; return Ok(SeasonClose::AlreadyClosed); }
+    let entries: Vec<SeasonEntry> = rows.iter().enumerate().map(|(i, r)| SeasonEntry { id: i as u64, band: if r.3 == "A" { Band::A } else { Band::B }, rating: r.1, rd: r.2, matches: r.4 as u32, inactive_seasons: r.5 as u32 }).collect();
+    let out = season_close(&entries, scfg, rcfg);
+    for (r, o) in rows.iter().zip(out.iter()) {
+        let ba = if o.band == Band::A { "A" } else { "B" };
+        sqlx::query("INSERT INTO season_history (season_id, user_id, rating_before, rating_after, band_before, band_after, matches) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+            .bind(season_id).bind(&r.0).bind(r.1).bind(o.rating).bind(&r.3).bind(ba).bind(r.4).execute(&mut *tx).await?;
+        sqlx::query("UPDATE user_ratings SET visible=$2, rd=$3, band=$4, season_matches=0, inactive_seasons=$5, version=$6, updated_at=now() WHERE user_id=$1")
+            .bind(&r.0).bind(o.rating).bind(o.rd).bind(ba).bind(o.inactive_seasons as i32).bind(r.6 + 1).execute(&mut *tx).await?;
+    }
+    let eligible = rows.iter().filter(|r| r.4 as u32 >= scfg.min_matches).count();
+    tx.commit().await?;
+    Ok(SeasonClose::Closed { players: rows.len(), eligible })
+}
+
+/// Closes the most recent finished season if it is not closed yet (older missed seasons are not replayed: closing them
+/// one after another would count idle time as inactivity). Safe to call on every start and on a timer.
+pub async fn close_due_season(pool: &PgPool, now: i64, scfg: &crate::season::SeasonConfig, rcfg: &RatingConfig) -> Result<Option<SeasonClose>, sqlx::Error> {
+    let last_finished = season_index(now, SEASON_ANCHOR_UTC, scfg.season_days) - 1;
+    if last_finished < 0 { return Ok(None); }
+    close_season(pool, last_finished, scfg, rcfg).await.map(Some)
+}
+
+/// The stored band of a player (B when unrated).
+pub async fn load_band(pool: &PgPool, user_id: &str) -> Result<Band, sqlx::Error> {
+    let r: Option<(Option<String>,)> = sqlx::query_as("SELECT band FROM user_ratings WHERE user_id=$1").bind(user_id).fetch_optional(pool).await?;
+    Ok(if r.and_then(|x| x.0).as_deref() == Some("A") { Band::A } else { Band::B })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,7 +167,7 @@ pub async fn settle_pair_in_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, m
     for (i, u) in [lo, hi].into_iter().enumerate() {
         let opp = &proj[1 - i];
         let next = glicko2_update(&proj[i], &[GameResult { opp_rating: opp.rating, opp_rd: opp.rd, score: score(u) }], 0.5);
-        sqlx::query("UPDATE user_ratings SET visible=$2, rd=$3, sigma=$4, last_valid_match_utc=$5, version=$6, updated_at=now() WHERE user_id=$1")
+        sqlx::query("UPDATE user_ratings SET visible=$2, rd=$3, sigma=$4, last_valid_match_utc=$5, version=$6, season_matches=season_matches+1, updated_at=now() WHERE user_id=$1")
             .bind(u).bind(next.rating).bind(next.rd).bind(next.sigma).bind(now).bind(cur[i].2 + 1).execute(&mut **tx).await?;
     }
     Ok(Applied::Applied)
@@ -139,7 +202,9 @@ pub fn unrated(now_utc: i64, cfg: &RatingConfig) -> StoredRating {
 /// Read-only: loads and projects; writes nothing (decay is a projection of stored state and the clock).
 pub async fn read_display(pool: &PgPool, user_id: &str, now_utc: i64, cfg: &RatingConfig) -> Result<RatingDisplay, sqlx::Error> {
     let stored = load(pool, user_id).await?.map(|p| p.stored).unwrap_or_else(|| unrated(now_utc, cfg));
-    Ok(display(&stored, now_utc, cfg))
+    let mut d = display(&stored, now_utc, cfg);
+    d.band = load_band(pool, user_id).await?;
+    Ok(d)
 }
 
 #[allow(unused)]
@@ -242,5 +307,76 @@ mod tests {
         assert_eq!(load_versioned(&p, &u).await.unwrap().unwrap(), before);
         assert!(read_display(&p, "nobody-unitb", T0, &RatingConfig::default()).await.unwrap().provisional_note.is_some());
         cleanup(&p, &u).await;
+    }
+
+    #[test]
+    fn season_index_repeats_without_end() {
+        let a = SEASON_ANCHOR_UTC;
+        assert_eq!(season_index(a - 1, a, 56), -1);
+        assert_eq!(season_index(a, a, 56), 0);
+        assert_eq!(season_index(a + 56 * DAY - 1, a, 56), 0);
+        assert_eq!(season_index(a + 56 * DAY, a, 56), 1);
+        assert_eq!(season_index(a + 56 * DAY * 1000, a, 56), 1000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL (DATABASE_URL), fresh database"]
+    async fn season_close_is_exactly_once_under_concurrency_and_rolls_back_on_failure() {
+        let p = pool().await;
+        sqlx::query("DELETE FROM season_history").execute(&p).await.unwrap();
+        sqlx::query("DELETE FROM season_closes").execute(&p).await.unwrap();
+        sqlx::query("DELETE FROM user_ratings").execute(&p).await.unwrap();
+        for i in 0..40 {
+            // ratings 1790..1010 step 20; rows 0..7 qualify for the top 20% (8 of 40), all with 12 matches
+            sqlx::query("INSERT INTO user_ratings (user_id, visible, rd, sigma, last_valid_match_utc, version, band, season_matches) VALUES ($1,$2,80,0.06,$3,5,'B',12)")
+                .bind(format!("s{i:02}")).bind(1790.0 - 20.0 * i as f64).bind(T0).execute(&p).await.unwrap();
+        }
+        let (scfg, rcfg) = (crate::season::SeasonConfig::default(), RatingConfig::default());
+        let mut hs = vec![];
+        for _ in 0..6 { let (p, s, r) = (p.clone(), scfg.clone(), rcfg.clone()); hs.push(tokio::spawn(async move { close_season(&p, 9001, &s, &r).await.unwrap() })); }
+        let mut closed = 0; for h in hs { if matches!(h.await.unwrap(), SeasonClose::Closed { .. }) { closed += 1; } }
+        assert_eq!(closed, 1, "only one closer wins");
+        let a: i64 = sqlx::query_scalar("SELECT count(*) FROM user_ratings WHERE band='A'").fetch_one(&p).await.unwrap();
+        assert_eq!(a, 8, "top 20% of 40 with rating >= 1600");
+        let (hist, v): (i64, i64) = (sqlx::query_scalar("SELECT count(*) FROM season_history WHERE season_id=9001").fetch_one(&p).await.unwrap(), sqlx::query_scalar("SELECT max(version) FROM user_ratings").fetch_one(&p).await.unwrap());
+        assert_eq!((hist, v), (40, 6));
+        let r0 = load_versioned(&p, "s00").await.unwrap().unwrap();
+        assert_eq!(r0.rating.stored.visible, 1500.0 + 0.75 * 290.0);
+        let m: i64 = sqlx::query_scalar("SELECT count(*) FROM user_ratings WHERE season_matches<>0").fetch_one(&p).await.unwrap();
+        assert_eq!(m, 0);
+        // replay: nothing moves
+        assert_eq!(close_season(&p, 9001, &scfg, &rcfg).await.unwrap(), SeasonClose::AlreadyClosed);
+        assert_eq!(load_versioned(&p, "s00").await.unwrap().unwrap(), r0);
+        // season 9002: nobody played -> no one eligible, A players stay (first inactive season), counters grow
+        assert!(matches!(close_season(&p, 9002, &scfg, &rcfg).await.unwrap(), SeasonClose::Closed { eligible: 0, .. }));
+        let a2: i64 = sqlx::query_scalar("SELECT count(*) FROM user_ratings WHERE band='A'").fetch_one(&p).await.unwrap();
+        assert_eq!(a2, 8);
+        // a failure after the marker rolls the whole close back
+        let mut tx = p.begin().await.unwrap();
+        sqlx::query("INSERT INTO season_closes (season_id, players, eligible) VALUES (9003,0,0)").execute(&mut *tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert!(matches!(close_season(&p, 9003, &scfg, &rcfg).await.unwrap(), SeasonClose::Closed { .. }), "rolled-back marker does not block a later close");
+        // season 9004 + 9005 inactive again: 2 inactive seasons drop A to B
+        close_season(&p, 9004, &scfg, &rcfg).await.unwrap();
+        let a3: i64 = sqlx::query_scalar("SELECT count(*) FROM user_ratings WHERE band='A'").fetch_one(&p).await.unwrap();
+        assert_eq!(a3, 0, "third consecutive inactive season (9002,9003,9004 all empty): A dropped at the 2nd, none left");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL (DATABASE_URL), fresh database"]
+    async fn band_survives_migration_and_a_win_does_not_change_it() {
+        let p = pool().await;
+        let (a, b) = (uid("bw-a"), uid("bw-b"));
+        let c = RatingConfig::default();
+        let mut tx = p.begin().await.unwrap();
+        settle_pair_in_tx(&mut tx, &format!("bwm-{}", std::process::id()), &a, &b, PairResult::Winner(&a), T0, &c).await.unwrap();
+        tx.commit().await.unwrap();
+        let ra = load_versioned(&p, &a).await.unwrap().unwrap();
+        assert!(ra.rating.stored.visible >= 1600.0, "one win from 1500/350 passes 1600");
+        assert_eq!(load_band(&p, &a).await.unwrap(), Band::B, "band does not move on a win");
+        assert_eq!(read_display(&p, &a, T0, &c).await.unwrap().band, Band::B);
+        let sm: i32 = sqlx::query_scalar("SELECT season_matches FROM user_ratings WHERE user_id=$1").bind(&a).fetch_one(&p).await.unwrap();
+        assert_eq!(sm, 1);
+        for u in [&a, &b] { cleanup(&p, u).await; }
     }
 }
