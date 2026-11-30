@@ -1,0 +1,35 @@
+# Proposal: new-account onboarding and single entry to the approved direction (30 Nov 2026)
+Status: proposal only. Nothing implemented, nothing deployed, no rule or policy changed. Written from the existing code, runbook and Ivan's recorded direction.
+
+## What exists today (read from code and docs)
+- Accounts: operator-provisioned. Each participant is one `lab_players` row plus one `meow_private_accounts` mapping, entered with a one-use invitation (runbook section 4, `private_session_exchange.rs`). The session-admission plan deliberately has no HTTP signup or provisioning endpoint.
+- Starting roster: no production code creates it. Founders and chips come from SQL fixtures (`lab_equipment_fixture.sql`, `lab_practice_fixture.sql`, run by `private_hosted_runner.rs` on first start) and from test helpers. The runbook checklist (line 128) lists "starting roster seed script" as required and undefined.
+- Club: `club::create_club` (opt-in action) refuses with "Sin bichos todavía" when the account owns no units; `ensure` builds the club (league table in B) from owned units.
+- Inherited constants already in the product: `rebuild` creates three adult units (triangle, square, circle) with genes 100/10/20/30, all repertoire options learned, formation 2, plus a class chip each.
+- Entry: the club panel carries a link "Ranking: buscar rival humano..." to `/ranked-queue.html`; the ranked flow needs equipped units and a saved lineup. Practice vs bots exists and has no consequences.
+
+## Approved direction this must follow (Ivan, 29 Nov)
+One ranking per user, A/B divisions, start in B; no calendar fixtures; human PvP online; bots only as consequence-free practice; championships an aspiration without format.
+
+## Minimal coherent flow
+1. Account: keep the operator-issued invitation (identity design already made; open signup is not needed for a private version).
+2. Provisioning: one function `provision_player(account)`, run by the operator command that issues the invitation, in one transaction: `lab_players` row, three starting units and their chips, club row, no rating row (unrated 1500, band B by existing rule). Reuse the rebuild constants so a new account and a rebuilt club start from the same three units. It replaces the SQL fixtures for real participants; idempotent; refuses an existing account.
+3. First screen after the invitation is consumed: the ranking page (rating + band + queue), not the club panel. Where something is missing it says what to do next, in this order: equip (class chip + ability), save lineup, "Buscar rival". Roster management (breed, train, equip, lineup) is one link away.
+4. Practice vs bots is labelled "Práctica sin consecuencias" and stays secondary.
+5. League, cup, championship and friendly-with-consequences are taken out of the main flow (hidden behind a flag, not deleted). This is consistent with "no calendar fixtures". Deleting that code stays a separate step, as the approved plan says it needs explicit approval.
+6. After a loss that leaves fewer than two living: the existing Reconstruir path. With two or more: breed as today.
+
+## Technical defaults chosen here (stated, not questions for Ivan)
+- Starting set equals the rebuild set (three units, gen 1, base genes). Reason: it is already in the product and keeps one definition of "base unit".
+- Provisioning is operator-side, not a public endpoint (security design already in the repo).
+- Hiding legacy modes is a flag, so reverting is trivial.
+
+## Decisions that really are open (for product review, with recommendation)
+1. Start units: three adults ready to fight (recommended, matches rebuild and avoids a dead first hour) vs fewer units or infants (adds a tutorial of waiting days; not recommended before real play).
+2. Whether to delete legacy league/cup code once hidden (recommend keep for now; only affects maintenance).
+3. Open signup instead of invitations (needs identity proof and abuse limits; outside a private version).
+
+## Verification plan when implemented (not done now)
+- Isolated PG test: provision → account has 3 units, 3 chips, one club, no rating row, band B; second call refused.
+- Real client: invitation → ranking page shows next step → equip → save lineup → queue joins; two fresh accounts pair and play once. Two real devices are still outside local reach.
+- Not covered: onboarding copy, theme text (AI, not cats) and the in-world meaning of breeding and rebuild remain open.
