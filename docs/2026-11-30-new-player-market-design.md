@@ -35,3 +35,13 @@ No unit market exists. `economy.rs` is a legacy cosmetics wallet (fragments/prem
 - Fee: a charge on each sale between players that removes tokens from circulation. Optional in V1.
 - Market option stays hidden for now. It is a nice to have, documented here so it is not lost. Do not build it now.
 - Priority: playable Meow (ranked play, breeding, teams) before the market.
+
+## Standing rule (Ivan, 30 Nov 11:46): keep the door open
+Every design or data change must stay compatible with the market. Check this for each change and note the hook here. Hooks that exist or must be kept:
+- Unit identity: stable unit id, never reused; stats and perk stored on the unit (base of value).
+- Ownership: single owner field changed only in one transaction (provisioning already does this for creation); no code may assume owner is immutable.
+- Lock: `lab_unit_locks` is the place a "listed" lock goes; equip, breed and queue must read it.
+- Chips: the class chip follows the unit on transfer.
+- Ledger: any future token movement is append-only rows; do not store a mutable balance as the only truth.
+- Rating stays on the player, not the unit.
+- Provisioning (`provision_player`) is where the take-3-or-tokens choice attaches.
