@@ -1,0 +1,31 @@
+# New player: tokens or 3 adults, and a synthetic market (design, local, not approved to build)
+
+Source: Ivan, 30 Nov 11:38, relayed by Main. New player gets tokens priced equal to the 3 starting adults. They may take the 3 adults, or spend the budget in a market of synthetics. Players may list any synthetic for sale. All numbers below are provisional proposals.
+
+## State of the code
+No unit market exists. `economy.rs` is a legacy cosmetics wallet (fragments/premium); not reusable for units. Provisioning, ownership, locks (`lab_unit_locks`), chips and the pending-result staging exist and are the base.
+
+## Design
+- One currency, "tokens", integer, ledger table (append-only), balance derived. No other source than: start grant, sales, and match rewards only if Ivan decides so later.
+- Start grant = price of the 3 adults. Choice is made once: take the 3 adults, or keep the tokens.
+- Listing: owner, unit, ask price. The unit is locked (cannot be equipped, bred, or queued) while listed. Cancel anytime if not sold.
+- Purchase is one transaction: check buyer balance, check listing still open and unit alive, move tokens, move ownership and class chip, write ledger rows. Seller is paid the price minus a fee (sink).
+- Dead or retired units cannot be listed. A unit that dies in a match while listed is impossible because it is locked from play.
+
+## Risks and answers
+1. Initial prices: with no sellers a token-only newcomer has nothing to buy. Fix: the "3 adults" path stays; the market path is only offered when at least N listings (adults) exist, else the screen says so. Needs a floor so the budget can always buy 3 equivalent adults at the reference price.
+2. Inflation: tokens enter only by start grant, so each new player adds supply of 3 adults' worth. Population grows by synthesis and dies, so units are the real inflation. Fee on sales plus a listing fee remove tokens. Do not add token income from matches until prices are observed.
+3. Seller without stock: listing locks the exact unit; buyer sees only open listings; a sold or dead listing fails the transaction cleanly with no partial state.
+4. Abuse: one person with several accounts selling to themselves (token laundering, wash trading to farm anything); sniping mispriced listings; dumping dying units; ranking manipulation by buying strong units. Mitigations: purchase locks a bought unit from ranked for a short cooldown; ask price bounds (min/max around a reference); fee; per-account daily listing cap; ledger audit by operator. Multi-account cannot be fully closed while accounts are invited by hand, which is a current mitigation.
+5. Permadeath interaction: a seller may sell a unit at the edge of death (low HP, recovering). Show HP, age, recovery state in the listing. Do not hide.
+6. Rankings: units are bought, so rank depends on money. Rating belongs to the player, not the unit, which already holds (one ranking per user).
+
+## What to build first (local)
+1. Token ledger plus start grant and the take-3-or-tokens choice (extends `provision_player`), tests for parity and refusal.
+2. Listing + atomic purchase with unit lock, isolated PG tests (double buy, buy dead, buy own, insufficient tokens, crash mid-purchase).
+3. Client list/buy screen; then fee and bounds after seeing test prices.
+
+## Decisions for Ivan
+- Reference price of an adult in tokens, and fee size.
+- Can a newcomer who chose tokens be left with an empty market (we propose: market path hidden until listings exist).
+- Are match rewards in tokens ever allowed.
