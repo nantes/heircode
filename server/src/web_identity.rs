@@ -916,6 +916,8 @@ mod hosted_http_preparation_tests {
         crate::hosted_encounter::migrate(&pool).await.unwrap(); crate::pg_session_verifier::migrate(&pool).await.unwrap(); crate::rating_store::migrate(&pool).await.unwrap();
         let names = ["demo_alba", "demo_bruno"];
         for p in names.into_iter().filter(|_| std::env::var("MEOW_DEMO_RESTART").is_err()) {
+            // Real onboarding path: the operator provisioning function instead of any seeding.
+            if std::env::var("MEOW_DEMO_PROVISIONED").is_ok() { crate::provisioning::provision_player(&pool, &format!("acc_{p}"), p).await.unwrap(); continue; }
             sqlx::query("INSERT INTO lab_players(id) VALUES($1) ON CONFLICT DO NOTHING").bind(p).execute(&pool).await.unwrap();
             let unseeded = std::env::var("MEOW_DEMO_UNSEEDED").is_ok();
             let id: i32 = sqlx::query_scalar("INSERT INTO entities(shape_type,hp_gen,speed_gen,power_gen,energy_gen) VALUES('triangle',100,10,20,30) RETURNING id").fetch_one(&pool).await.unwrap();
