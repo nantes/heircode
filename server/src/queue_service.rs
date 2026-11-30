@@ -24,6 +24,9 @@ struct Inner {
     started: HashMap<String, String>,
     /// Counts successful starts, so a later rematch of the same pair gets a fresh request id while a retry after failure keeps the same one.
     seq: u64,
+    /// Per-instance value mixed into request ids: `seq` restarts at 0 with the process, and request ids are persisted, so without it
+    /// a rematch of the same pair after a restart would collide with an old encounter (AG F-02).
+    nonce: u64,
 }
 
 #[derive(Default)]
@@ -121,7 +124,8 @@ impl QueueService {
         let (mine, theirs) = (s.ready.get(user)?.clone(), s.ready.get(&other)?.clone());
         s.starting.insert(k.clone());
         let (initiator, rival, ic, rc) = if user == k.0 { (k.0.clone(), k.1.clone(), mine, theirs) } else { (k.0.clone(), k.1.clone(), theirs, mine) };
-        let request_id = format!("{:016x}{:016x}", fnv(&format!("{}|{}", k.0, k.1)), fnv(&format!("{}|{}|{}", k.1, k.0, s.seq)));
+        if s.nonce == 0 { s.nonce = fresh_nonce(); }
+        let request_id = format!("{:016x}{:016x}", fnv(&format!("{}|{}", k.0, k.1)), fnv(&format!("{}|{}|{}|{}", k.1, k.0, s.seq, s.nonce)));
         Some(StartClaim { initiator, rival, initiator_choices: ic, rival_choices: rc, request_id })
     }
     /// Ok(match_id): both leave the queue and see MatchStarted. Err: the pair stays reserved and un-ready so both can try again.
@@ -179,6 +183,12 @@ impl QueueService {
     }
 }
 
+fn fresh_nonce() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    (t ^ N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_mul(0x9e3779b97f4a7c15)) | 1
+}
+
 fn fnv(s: &str) -> u64 { let mut h: u64 = 0xcbf29ce484222325; for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); } h }
 
 #[cfg(test)]
@@ -201,6 +211,18 @@ mod tests {
         s.check_invariants();
         assert_eq!(s.poll("a", T + 3), View::RivalLeft);
         assert!(matches!(s.poll("a", T + 4), View::Waiting { .. }), "rival is queued again, not paired with a ghost");
+    }
+    #[test]
+    fn a_restarted_queue_does_not_reuse_the_request_id_of_an_old_encounter() {
+        // AG review F-02: seq restarts at 0 and request ids are persisted per owner.
+        let ids: Vec<String> = (0..2).map(|_| {
+            let s = svc();
+            s.join("a", 1500.0, T); s.join("b", 1520.0, T);
+            s.poll("a", T + 1);
+            assert!(s.set_ready("a", sq("1"), T + 2)); assert!(s.set_ready("b", sq("2"), T + 2));
+            s.claim_start("a").expect("both ready").request_id
+        }).collect();
+        assert_ne!(ids[0], ids[1], "two service instances (a restart) must not produce the same request id for the same pair");
     }
     #[test]
     fn two_close_players_pair_far_one_waits_stale_is_disconnected_and_max_wait_gives_no_rival() {
