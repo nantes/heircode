@@ -423,4 +423,57 @@ mod tests {
         assert_eq!(v, 5, "read only");
         for t in ["user_ratings"] { sqlx::query(&format!("DELETE FROM {t}")).execute(&p).await.unwrap(); }
     }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL (DATABASE_URL), fresh database"]
+    async fn real_flow_matches_then_timed_close_with_an_injected_failure_rolls_back_and_retries() {
+        let p = pool().await;
+        for t in ["season_history", "season_closes", "rating_applied_matches", "user_ratings"] { sqlx::query(&format!("DELETE FROM {t}")).execute(&p).await.unwrap(); }
+        let (scfg, rcfg) = (crate::season::SeasonConfig::default(), RatingConfig::default());
+        let users: Vec<String> = (0..32).map(|i| format!("rf{i:02}")).collect();
+        // 32 players, 10 rounds, each round pairs i with i+1 (even/odd) or shifted; the lower index always wins
+        let inside = SEASON_ANCHOR_UTC + 5 * DAY;
+        let mut n = 0;
+        for round in 0..10 {
+            let shift = round % 2;
+            for k in 0..16 {
+                let (a, b) = (&users[(2 * k + shift) % 32], &users[(2 * k + 1 + shift) % 32]);
+                let (w, _) = if a < b { (a, b) } else { (b, a) };
+                let mut tx = p.begin().await.unwrap();
+                settle_pair_in_tx(&mut tx, &format!("rf-{n}"), a, b, PairResult::Winner(w), inside + n, &rcfg).await.unwrap();
+                tx.commit().await.unwrap();
+                n += 1;
+            }
+        }
+        let played: i32 = sqlx::query_scalar("SELECT min(season_matches) FROM user_ratings").fetch_one(&p).await.unwrap();
+        assert_eq!(played, 10);
+        let before: Vec<(String, f64, String, i64)> = sqlx::query_as("SELECT user_id, visible, band, version FROM user_ratings ORDER BY user_id").fetch_all(&p).await.unwrap();
+        assert!(before.iter().all(|r| r.2 == "B"), "no band changed during the season");
+        // during the season nothing is due
+        assert_eq!(close_due_season(&p, inside, &scfg, &rcfg).await.unwrap(), None);
+        // after the season ends, inject a failure: the history table is unavailable
+        let after_end = SEASON_ANCHOR_UTC + 56 * DAY + 3600;
+        sqlx::query("ALTER TABLE season_history RENAME TO season_history_off").execute(&p).await.unwrap();
+        assert!(close_due_season(&p, after_end, &scfg, &rcfg).await.is_err());
+        sqlx::query("ALTER TABLE season_history_off RENAME TO season_history").execute(&p).await.unwrap();
+        let again: Vec<(String, f64, String, i64)> = sqlx::query_as("SELECT user_id, visible, band, version FROM user_ratings ORDER BY user_id").fetch_all(&p).await.unwrap();
+        assert_eq!(again, before, "failed close changed nothing");
+        let marks: i64 = sqlx::query_scalar("SELECT count(*) FROM season_closes").fetch_one(&p).await.unwrap();
+        assert_eq!(marks, 0, "failed close left no marker");
+        // retry works, once
+        assert!(matches!(close_due_season(&p, after_end, &scfg, &rcfg).await.unwrap(), Some(SeasonClose::Closed { players: 32, eligible: 32 })));
+        assert_eq!(close_due_season(&p, after_end, &scfg, &rcfg).await.unwrap(), Some(SeasonClose::AlreadyClosed));
+        let a: i64 = sqlx::query_scalar("SELECT count(*) FROM user_ratings WHERE band='A'").fetch_one(&p).await.unwrap();
+        assert!(a >= 1 && a <= 7, "top 20% of 32 = 7 at most, got {a}");
+        let top: (f64, String) = sqlx::query_as("SELECT visible, band FROM user_ratings WHERE user_id='rf00'").fetch_one(&p).await.unwrap();
+        assert_eq!(top.1, "A");
+        let hist: i64 = sqlx::query_scalar("SELECT count(*) FROM season_history").fetch_one(&p).await.unwrap();
+        assert_eq!(hist, 32);
+        // season 1 plays nothing: its close (a year later) finds nobody eligible and keeps bands for the first inactive season
+        let later = SEASON_ANCHOR_UTC + 2 * 56 * DAY + 3600;
+        assert!(matches!(close_due_season(&p, later, &scfg, &rcfg).await.unwrap(), Some(SeasonClose::Closed { eligible: 0, .. })));
+        let a2: i64 = sqlx::query_scalar("SELECT count(*) FROM user_ratings WHERE band='A'").fetch_one(&p).await.unwrap();
+        assert_eq!(a2, a);
+        sqlx::query("DELETE FROM user_ratings").execute(&p).await.unwrap();
+    }
 }
