@@ -29,3 +29,9 @@ No unit market exists. `economy.rs` is a legacy cosmetics wallet (fragments/prem
 - Reference price of an adult in tokens, and fee size.
 - Can a newcomer who chose tokens be left with an empty market (we propose: market path hidden until listings exist).
 - Are match rewards in tokens ever allowed.
+
+## Ivan's answers (30 Nov 11:46, relayed by Main): "ok a todo"
+- Price of an adult is not fixed. It derives from its stats and what it is worth, including a perk that is both good and bad; value comes from that. (Pricing formula still to design.)
+- Fee: a charge on each sale between players that removes tokens from circulation. Optional in V1.
+- Market option stays hidden for now. It is a nice to have, documented here so it is not lost. Do not build it now.
+- Priority: playable Meow (ranked play, breeding, teams) before the market.
