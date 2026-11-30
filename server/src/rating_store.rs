@@ -97,7 +97,9 @@ pub async fn season_info(pool: &PgPool, user_id: &str, now: i64, scfg: &crate::s
         }
         _ => None,
     };
-    Ok(serde_json::json!({"matches": matches, "min_matches": scfg.min_matches, "ends_at_utc": ends, "eligible": eligible, "min_eligible": scfg.min_eligible, "projected_band": projected, "before_first_season": idx < 0}))
+    let last: Option<(i64, String, String, i32)> = sqlx::query_as("SELECT season_id, band_before, band_after, matches FROM season_history WHERE user_id=$1 ORDER BY season_id DESC LIMIT 1").bind(user_id).fetch_optional(pool).await?;
+    let last_json = last.map(|(id, b, a, m)| serde_json::json!({"season_id": id, "band_before": b, "band_after": a, "matches": m}));
+    Ok(serde_json::json!({"last_season": last_json, "matches": matches, "min_matches": scfg.min_matches, "ends_at_utc": ends, "eligible": eligible, "min_eligible": scfg.min_eligible, "projected_band": projected, "before_first_season": idx < 0}))
 }
 
 /// The stored band of a player (B when unrated).
@@ -469,6 +471,8 @@ mod tests {
         assert_eq!(top.1, "A");
         let hist: i64 = sqlx::query_scalar("SELECT count(*) FROM season_history").fetch_one(&p).await.unwrap();
         assert_eq!(hist, 32);
+        let ls = season_info(&p, "rf00", after_end, &scfg, &rcfg).await.unwrap();
+        assert_eq!((ls["last_season"]["band_before"].as_str(), ls["last_season"]["band_after"].as_str()), (Some("B"), Some("A")), "promotion notice data");
         // season 1 plays nothing: its close (a year later) finds nobody eligible and keeps bands for the first inactive season
         let later = SEASON_ANCHOR_UTC + 2 * 56 * DAY + 3600;
         assert!(matches!(close_due_season(&p, later, &scfg, &rcfg).await.unwrap(), Some(SeasonClose::Closed { eligible: 0, .. })));
