@@ -61,3 +61,14 @@ coverage or a full cooperation regression suite.
 
 INTEGRIDAD.txt contains SHA-256 hashes. Keep the whole folder together.
 See THIRD-PARTY-NOTICES.txt for software notices and design inspirations.
+
+## Test-only cargo feature: `season-test-clock`
+
+`season-test-clock` (server crate) lets the season-close loop in `private_hosted_runner.rs` run on a shifted clock and a short tick,
+so season closes can be tested without waiting weeks. It reads `MEOW_TEST_CLOCK_OFFSET_SECS` (added to the current UTC time) and
+`MEOW_TEST_TICK_SECS` (loop interval, default 3600).
+
+**WARNING: never enable this feature in the default build or in any deployable/released build.** Build it only into a separate
+test binary, for example `cargo build --features private-hosted,season-test-clock`, copy the binary elsewhere, then rebuild the normal
+one with `cargo build --features private-hosted`. Without the feature the loop uses the real clock and a 3600 s tick.
+Test scripts: `timer.mjs`, `timer2.mjs`, `seasons-matrix.mjs` (harness, outside the repo).
