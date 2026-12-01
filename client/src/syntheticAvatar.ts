@@ -5,8 +5,11 @@
  * so the composition is deterministic and unit-testable without a canvas.
  * Presentation only: never touches rules, engine, Glicko or matchmaking.
  * Part paths are provisional (ported from the Estudio's approved mockups);
- * final hand-drawn parts swap in per layer without changing this system.
+ * final hand-drawn parts swap in per layer without changing this system
+ * (loader/registry in syntheticParts.ts, behind the same arenaSynth flag).
  */
+
+import { syntheticPart, type SyntheticPartDef } from "./syntheticParts";
 
 export type AvatarOp =
   | { kind: "ellipse"; cx: number; cy: number; rx: number; ry: number; fill: string; alpha?: number }
@@ -176,11 +179,19 @@ type Cx = {
   archetype: Archetype;
 };
 
+/** A definitive part as a path op; color tokens resolve to compositor-owned colors (spec: the part adds no accents of its own). */
+function partToOp(ctx: Cx, part: SyntheticPartDef, fallback: { fill?: string; stroke?: string; lw?: number }): AvatarOp {
+  const resolve = (v: string | undefined): string | undefined =>
+    v === "accent" ? ctx.accent : v === "coreInner" ? ctx.coreInner : v === "hull" ? ctx.hull : v === "shade" ? ctx.shade : v;
+  return { kind: "path", d: part.d, fill: resolve(part.fill) ?? fallback.fill, stroke: resolve(part.stroke) ?? fallback.stroke, lw: part.lw ?? fallback.lw };
+}
+
 function headOps(ctx: Cx, x: number, y: number, w: number, h: number): AvatarOp[] {
   const { rand, coreInner } = ctx;
   const variant = Math.floor(rand() * 3); // 0 rect, 1 round-ish, 2 visor
   const rx = variant === 1 ? Math.min(4, h / 2) : variant === 2 ? 2 : 3;
-  const ops: AvatarOp[] = [{ kind: "rect", x, y, w, h, rx, fill: SCREEN, stroke: PANEL, lw: 2 }];
+  const headPart = syntheticPart("head", `head-${variant}`);
+  const ops: AvatarOp[] = [headPart ? partToOp(ctx, headPart, { fill: SCREEN, stroke: PANEL, lw: 2 }) : { kind: "rect", x, y, w, h, rx, fill: SCREEN, stroke: PANEL, lw: 2 }];
   // Face glyph from the id: 2 dots plus an optional third element, stable per unit.
   const gy = y + h / 2;
   const dx = Math.max(3, w * 0.2);
@@ -192,8 +203,18 @@ function headOps(ctx: Cx, x: number, y: number, w: number, h: number): AvatarOp[
   return ops;
 }
 
+const CORE_VARIANTS = ["orb", "ring", "prism", "cell"] as const;
+
 function coreOps(ctx: Cx, cx: number, cy: number, r: number): AvatarOp[] {
   const glow = ctx.input.fatigue ? ctx.deform.coreGlow * 0.6 : ctx.deform.coreGlow;
+  // Variant derives from the id hash (not the rand stream) so a registered part never shifts other layers.
+  const corePart = syntheticPart("core", CORE_VARIANTS[hashId(`${ctx.input.id}:core`) % CORE_VARIANTS.length]);
+  if (corePart) {
+    const s = Math.max(0.6, Math.min(1.3, glow));
+    const op = partToOp(ctx, corePart, { fill: HULL_DEEP, stroke: ctx.accent, lw: 2 });
+    if (ctx.input.fatigue && op.kind === "path") op.alpha = 0.75;
+    return [{ kind: "group", cx, cy, scaleX: s, scaleY: s, ops: [op] }];
+  }
   return [
     { kind: "circle", cx, cy, r: r * Math.max(0.6, Math.min(1.3, glow)), fill: HULL_DEEP, stroke: ctx.accent, lw: 2, alpha: ctx.input.fatigue ? 0.75 : 1 },
     { kind: "circle", cx, cy, r: Math.max(1.2, r * 0.42 * glow), fill: ctx.coreInner, alpha: ctx.input.fatigue ? 0.6 : 1 },
@@ -213,6 +234,8 @@ function mutationOps(ctx: Cx, hullCx: number, hullCy: number): AvatarOp[] {
   const m = ctx.input.mutation;
   if (m === "AristasDeDiamante") {
     // Crystals break the silhouette (approved signature).
+    const part = syntheticPart("mutation", "aristas-de-diamante");
+    if (part) return [partToOp(ctx, part, { fill: CRYSTAL, stroke: CRYSTAL_EDGE, lw: 1.4 })];
     return [
       { kind: "path", d: `M${hullCx - 16} ${hullCy} L${hullCx - 28} ${hullCy - 8} L${hullCx - 18} ${hullCy + 6} Z`, fill: CRYSTAL, stroke: CRYSTAL_EDGE, lw: 1.4 },
       { kind: "path", d: `M${hullCx - 8} ${hullCy - 14} L${hullCx - 12} ${hullCy - 28} L${hullCx - 2} ${hullCy - 16} Z`, fill: CRYSTAL, stroke: CRYSTAL_EDGE, lw: 1.4 },
@@ -221,6 +244,8 @@ function mutationOps(ctx: Cx, hullCx: number, hullCy: number): AvatarOp[] {
   }
   if (m === "Superconductor") {
     // Copper coil around the core.
+    const part = syntheticPart("mutation", "superconductor");
+    if (part) return [partToOp(ctx, part, { stroke: COPPER, lw: 2 })];
     return [
       { kind: "path", d: `M${hullCx - 13} ${hullCy + 4} A13 5 0 0 1 ${hullCx + 13} ${hullCy + 4}`, stroke: COPPER, lw: 2 },
       { kind: "path", d: `M${hullCx - 13} ${hullCy + 9} A13 5 0 0 1 ${hullCx + 13} ${hullCy + 9}`, stroke: COPPER, lw: 2 },
@@ -231,10 +256,16 @@ function mutationOps(ctx: Cx, hullCx: number, hullCy: number): AvatarOp[] {
 
 function damageOps(ctx: Cx, hullCx: number, hullCy: number): AvatarOp[] {
   const n = Math.max(0, Math.min(3, ctx.input.damage ?? 0));
+  const decalIds = ["crack", "burn", "scar"] as const;
   const ops: AvatarOp[] = [];
   for (let i = 0; i < n; i++) {
     const ox = (ctx.rand() - 0.5) * 22;
     const oy = (ctx.rand() - 0.5) * 16;
+    const part = syntheticPart("damage", decalIds[i % decalIds.length]);
+    if (part) {
+      ops.push(partToOp(ctx, part, { stroke: SCAR, lw: 1.8 }));
+      continue;
+    }
     ops.push({
       kind: "line",
       pts: [
@@ -253,6 +284,9 @@ function damageOps(ctx: Cx, hullCx: number, hullCy: number): AvatarOp[] {
 function classAccessoryOps(ctx: Cx): AvatarOp[] {
   if (!ctx.input.chipEquipped) return [];
   const cls = ctx.input.shape;
+  const accIds: Record<string, string> = { triangle: "filo", square: "placa", circle: "orbe" };
+  const part = syntheticPart("class_accessory", accIds[cls] ?? "");
+  if (part) return [partToOp(ctx, part, { fill: ctx.accent })];
   if (cls === "triangle") {
     // Filo: swept fins.
     return [
@@ -278,8 +312,12 @@ function classAccessoryOps(ctx: Cx): AvatarOp[] {
   return [];
 }
 
+const REAR_APPENDAGE_IDS = ["antenna-dot", "cable-tail", "antenna-straight", "fin"] as const;
+
 function rearAppendageOps(ctx: Cx): AvatarOp[] {
   const v = Math.floor(ctx.rand() * 4);
+  const part = syntheticPart("rear_appendage", REAR_APPENDAGE_IDS[v]);
+  if (part) return [partToOp(ctx, part, { stroke: PANEL, lw: 2 })];
   if (v === 0) return [{ kind: "line", pts: [[54, 14], [61, 6]], stroke: PANEL, lw: 2 }, { kind: "circle", cx: 62, cy: 5, r: 1.6, fill: ctx.accent }];
   if (v === 1) return [{ kind: "path", d: "M30 60 C22 66 20 74 26 80", stroke: PANEL, lw: 2 }];
   if (v === 2) return [{ kind: "path", d: "M48 16 L48 8", stroke: PANEL, lw: 2 }, { kind: "circle", cx: 48, cy: 7, r: 1.4, fill: ctx.coreInner }];
@@ -289,6 +327,11 @@ function rearAppendageOps(ctx: Cx): AvatarOp[] {
 function legOps(ctx: Cx, kind: "short" | "long" | "quad"): AvatarOp[] {
   const len = ctx.input.fatigue ? ctx.deform.legLength * 0.9 : ctx.deform.legLength;
   const g = (ops: AvatarOp[], cx: number, cy: number): AvatarOp => ({ kind: "group", ops, cx, cy, scaleY: len, scaleX: 1 });
+  const part = syntheticPart("legs", kind);
+  if (part) {
+    const [ax, ay] = part.anchors?.leg_anchor ?? (kind === "long" ? [48, 62] : [48, 68]);
+    return [g([partToOp(ctx, part, { stroke: PANEL, lw: 4 })], ax, ay)];
+  }
   if (kind === "short") {
     return [g([
       { kind: "path", d: "M28 68 v10 h10 v-10", fill: ctx.shade, stroke: PANEL, lw: 2 },
@@ -311,7 +354,32 @@ function legOps(ctx: Cx, kind: "short" | "long" | "quad"): AvatarOp[] {
   ], 48, 62)];
 }
 
-function tanqueBody(ctx: Cx): { hull: AvatarOp[]; coreAt: [number, number, number]; headAt: [number, number, number, number]; legs: AvatarOp[] } {
+interface BodyOps {
+  hull: AvatarOp[];
+  coreAt: [number, number, number];
+  headAt: [number, number, number, number];
+  legs: AvatarOp[];
+  /** Definitive part anchor (spec: hull_center); provisional hulls deform around (48, 68). */
+  hullAnchor?: [number, number];
+}
+
+function hullPart(ctx: Cx, archetype: Archetype): SyntheticPartDef | null {
+  // Form from the id hash (not the rand stream) so a registered part never shifts other layers.
+  const form = hashId(`${ctx.input.id}:hull`) % 6;
+  return syntheticPart("hull", `${archetype}-${form}`);
+}
+
+function tanqueBody(ctx: Cx): BodyOps {
+  const part = hullPart(ctx, "tanque");
+  if (part) {
+    return {
+      hull: [partToOp(ctx, part, { fill: ctx.hull, stroke: PANEL, lw: 2 })],
+      coreAt: [48, 60, 6],
+      headAt: [38, 22, 20, 15],
+      legs: legOps(ctx, "short"),
+      hullAnchor: part.anchors?.hull_center,
+    };
+  }
   return {
     hull: [
       { kind: "path", d: "M18 70 L24 50 L72 50 L78 70 Z", fill: HULL_DEEP },
@@ -326,7 +394,17 @@ function tanqueBody(ctx: Cx): { hull: AvatarOp[]; coreAt: [number, number, numbe
   };
 }
 
-function rapidoBody(ctx: Cx): { hull: AvatarOp[]; coreAt: [number, number, number]; headAt: [number, number, number, number]; legs: AvatarOp[] } {
+function rapidoBody(ctx: Cx): BodyOps {
+  const part = hullPart(ctx, "rapido");
+  if (part) {
+    return {
+      hull: [partToOp(ctx, part, { fill: ctx.hull, stroke: PANEL, lw: 2 })],
+      coreAt: [48, 46, 5],
+      headAt: [42, 12, 12, 10],
+      legs: legOps(ctx, "long"),
+      hullAnchor: part.anchors?.hull_center,
+    };
+  }
   return {
     hull: [
       { kind: "path", d: "M40 30 L48 20 L56 30 L54 62 L42 62 Z", fill: ctx.hull, stroke: PANEL, lw: 2 },
@@ -338,7 +416,17 @@ function rapidoBody(ctx: Cx): { hull: AvatarOp[]; coreAt: [number, number, numbe
   };
 }
 
-function pegadorBody(ctx: Cx): { hull: AvatarOp[]; coreAt: [number, number, number]; headAt: [number, number, number, number]; legs: AvatarOp[] } {
+function pegadorBody(ctx: Cx): BodyOps {
+  const part = hullPart(ctx, "pegador");
+  if (part) {
+    return {
+      hull: [partToOp(ctx, part, { fill: ctx.hull, stroke: PANEL, lw: 2 })],
+      coreAt: [48, 54, 4.6],
+      headAt: [52, 26, 13, 11],
+      legs: legOps(ctx, "long"),
+      hullAnchor: part.anchors?.hull_center,
+    };
+  }
   return {
     hull: [
       { kind: "path", d: "M34 44 L58 38 L62 62 L40 68 Z", fill: ctx.hull, stroke: PANEL, lw: 2 },
@@ -353,6 +441,11 @@ function pegadorBody(ctx: Cx): { hull: AvatarOp[]; coreAt: [number, number, numb
 function armOps(ctx: Cx): AvatarOp[] {
   const s = ctx.deform.armSize;
   if (ctx.archetype === "pegador") {
+    const part = syntheticPart("arms", "cannon");
+    if (part) {
+      const [ax, ay] = part.anchors?.arm_anchor ?? [58, 47];
+      return [{ kind: "group", cx: ax, cy: ay, scaleX: s, scaleY: s, ops: [partToOp(ctx, part, { fill: PANEL, stroke: HULL_DEEP, lw: 1.5 })] }];
+    }
     return [{
       kind: "group", cx: 58, cy: 47, scaleX: s, scaleY: s, ops: [
         { kind: "path", d: "M58 44 L82 40 L84 50 L60 54 Z", fill: PANEL, stroke: HULL_DEEP, lw: 1.5 },
@@ -362,6 +455,11 @@ function armOps(ctx: Cx): AvatarOp[] {
     }];
   }
   if (s > 1.15) {
+    const part = syntheticPart("arms", "arms");
+    if (part) {
+      const [ax, ay] = part.anchors?.arm_anchor ?? [48, 55];
+      return [{ kind: "group", cx: ax, cy: ay, scaleX: s, scaleY: s, ops: [partToOp(ctx, part, { fill: ctx.shade, stroke: PANEL, lw: 2 })] }];
+    }
     return [{
       kind: "group", cx: 48, cy: 55, scaleX: s, scaleY: s, ops: [
         { kind: "path", d: "M34 50 L26 58 L30 64 L40 56 Z", fill: ctx.shade, stroke: PANEL, lw: 2 },
@@ -373,15 +471,25 @@ function armOps(ctx: Cx): AvatarOp[] {
 }
 
 function infantOps(ctx: Cx): AvatarOp[] {
+  const cradlePart = syntheticPart("legs", "cradle");
+  const bodyPart = hullPart(ctx, "infante");
   return [
     { kind: "ellipse", cx: 48, cy: 84, rx: 14, ry: 3.4, fill: "#000", alpha: 0.4 },
     // Cradle.
-    { kind: "line", pts: [[30, 78], [66, 78]], stroke: PANEL, lw: 2.4, alpha: 0.8 },
-    { kind: "line", pts: [[34, 78], [34, 72]], stroke: PANEL, lw: 2.4, alpha: 0.8 },
-    { kind: "line", pts: [[62, 78], [62, 72]], stroke: PANEL, lw: 2.4, alpha: 0.8 },
+    ...(cradlePart
+      ? [partToOp(ctx, cradlePart, { stroke: PANEL, lw: 2.4 })]
+      : [
+          { kind: "line", pts: [[30, 78], [66, 78]], stroke: PANEL, lw: 2.4, alpha: 0.8 } as AvatarOp,
+          { kind: "line", pts: [[34, 78], [34, 72]], stroke: PANEL, lw: 2.4, alpha: 0.8 } as AvatarOp,
+          { kind: "line", pts: [[62, 78], [62, 72]], stroke: PANEL, lw: 2.4, alpha: 0.8 } as AvatarOp,
+        ]),
     // Round little body.
-    { kind: "circle", cx: 48, cy: 62, r: 15, fill: ctx.hull, stroke: PANEL, lw: 2 },
-    { kind: "path", d: "M57 51 a15 15 0 0 1 4 16 l-5 -3 a10 10 0 0 0 -3 -11 Z", fill: ctx.shade, alpha: 0.8 },
+    ...(bodyPart
+      ? [partToOp(ctx, bodyPart, { fill: ctx.hull, stroke: PANEL, lw: 2 })]
+      : [
+          { kind: "circle", cx: 48, cy: 62, r: 15, fill: ctx.hull, stroke: PANEL, lw: 2 } as AvatarOp,
+          { kind: "path", d: "M57 51 a15 15 0 0 1 4 16 l-5 -3 a10 10 0 0 0 -3 -11 Z", fill: ctx.shade, alpha: 0.8 } as AvatarOp,
+        ]),
     // Dim core.
     { kind: "circle", cx: 48, cy: 64, r: 4, fill: "#22303a", stroke: ctx.accent, lw: 1.6, alpha: 0.9 },
     { kind: "circle", cx: 48, cy: 64, r: 1.4, fill: ctx.coreInner, alpha: 0.85 },
@@ -433,8 +541,9 @@ export function composeSyntheticAvatar(input: SyntheticAvatarInput, opts?: { cor
   ops.push(...rearAppendageOps(ctx));
   // 2 legs.
   ops.push(...body.legs);
-  // 3 hull (gene-deformed mass).
-  ops.push({ kind: "group", cx: 48, cy: 68, scaleX: ctx.deform.hullMass, scaleY: 1, ops: body.hull });
+  // 3 hull (gene-deformed mass; definitive parts deform around their declared hull_center).
+  const [hax, hay] = body.hullAnchor ?? [48, 68];
+  ops.push({ kind: "group", cx: hax, cy: hay, scaleX: ctx.deform.hullMass, scaleY: 1, ops: body.hull });
   // 4 core.
   ops.push(...coreOps(ctx, coreCx, coreCy, coreR));
   // 5 arms.
