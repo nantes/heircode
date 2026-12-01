@@ -179,7 +179,7 @@ async function showNext() {
     next.textContent = missing ? "Antes de jugar el ranking: en tu plantel equipá habilidades y guardá una alineación de uno a tres individuos. Después volvé acá y buscá rival." : "";
   } catch { next.hidden = true; }
 }
-async function refresh() { try { showQueue(await call("GET", "/me/queue"), true); } catch { queueBox.textContent = "Necesitás una sesión válida."; } }
+async function refresh() { try { showQueue(await call("GET", "/me/queue"), true); } catch { if (!ratingBox.textContent.includes("sesión válida")) queueBox.textContent = "Necesitás una sesión válida."; } }
 join.onclick = async () => { showQueue(await call("POST", "/me/queue")); };
 leave.onclick = async () => { showQueue(await call("DELETE", "/me/queue")); };
 ready.onclick = async () => {
@@ -192,7 +192,7 @@ ready.onclick = async () => {
     const body = await r.json().catch(() => ({ state: "start_failed" }));
     showQueue(r.ok ? body : { state: "start_failed" });
     if (!r.ok) ready.disabled = false;
-  } catch { queueBox.textContent = "Necesitás una sesión válida."; ready.disabled = false; }
+  } catch { if (!ratingBox.textContent.includes("sesión válida")) queueBox.textContent = "Necesitás una sesión válida."; ready.disabled = false; }
 };
-void call("GET", "/me/rating").then(showRating).catch(() => { ratingBox.textContent = "Necesitás una sesión válida."; });
+void call("GET", "/me/rating").then(showRating).catch(() => { ratingBox.textContent = "Necesitás una sesión válida."; queueBox.replaceChildren(); });
 void refresh(); void showNext(); setInterval(refresh, 3000); setInterval(showNext, 15000);
