@@ -9,5 +9,5 @@
 
 ## Integration contract
 - Display (done locally): GET /me/rating, read-only, session player only. Returns {state, rating, band, provisional_note, days_absent, grace_days_left, decayed_points} or {state:"unavailable", reason}. Reading never creates a row.
-- Settlement (depends on AG): after a valid ranked PvP result, call `rating_store::apply(pool, user, match_id, ...)` per participant; idempotent by match_id. Needs AG's lifecycle to define "valid ranked match" and disconnect.
-- Queue/presence (rating_queue.rs): pure core; needs a heartbeat source and a match-start path that accepts a participant rival (current guard in hosted_encounter.rs refuses it; AG-dependent).
+- Settlement (depends on the match-lifecycle track): after a valid ranked PvP result, call `rating_store::apply(pool, user, match_id, ...)` per participant; idempotent by match_id. Needs the lifecycle track to define "valid ranked match" and disconnect.
+- Queue/presence (rating_queue.rs): pure core; needs a heartbeat source and a match-start path that accepts a participant rival (current guard in hosted_encounter.rs refuses it; lifecycle-track-dependent).

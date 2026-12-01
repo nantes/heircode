@@ -46,25 +46,23 @@ Every design or data change must stay compatible with the market. Check this for
 - Rating stays on the player, not the unit.
 - Provisioning (`provision_player`) is where the take-3-or-tokens choice attaches.
 
-## Deferred package for the AG loop (Ivan, 30 Nov 11:47): "no tenemos que hacerlo, agregalo al loop de AG cuando toque"
-Do NOT run now. When the market is resumed: Colab preferred (existing credits, no purchases, no paid LLMs), AG if Colab does not work (large package with header NEW/EXISTING window + folder).
+## Deferred heavy compute (owner, 30 Nov): not to be built now; it runs when the owner says
+Do NOT run now. When the market is resumed, the owner decides where the heavy compute runs: existing free credits only, no purchases.
 - Batch 1: gene grid through `server/src/duel_probe.rs` (real `process_action`, practice policy on both sides). Each gene at 3-5 levels, one at a time vs the base unit 100/10/20/30, then pairs; swap sides and first turn; N per cell. CSV per match: both gene sets, winner, survivors, remaining HP, actions. Measures combat effect of genes only, with automatic policy; not market value, not balance with humans.
 - Gaps: perk not measurable in the probe (unconfirmed whether the engine models it); damage dealt/taken, kills, ticks alive and ratings at play time are not recorded today.
-- Known risk: Colab sessions were blocked before by Google re-verification needing Ivan's SMS code.
+- Known risk: free cloud notebook sessions may require the owner's re-verification.
 - Optional recording (not done, not cheap): additive columns on `lab_outcome_units` written in the finalize transaction (damage, kills, ticks alive, ratings, ranked flag). Touches the crash-safe settlement path and needs engine fields to be confirmed first.
 
-## Package ready: batch 1 (not run at volume; launch "cuando toque", max out Colab, AG if Colab fails)
-Rule (Ivan, 30 Nov 11:47-11:48): heavy compute goes to Colab with existing credits only (no purchases, no paid LLMs); AG with a large package (header NEW/EXISTING window + folder) if Colab does not work. Not before its time, playable first.
+## Package ready: batch 1 (not run at volume; launch when the owner says)
+Rule (owner, 30 Nov): heavy compute uses existing free credits only, no purchases; the run environment is decided at launch.
 - Command (from `server/`, needs a Rust toolchain; CPU is enough, no GPU):
   `GRID_OUT=/tmp/grid.csv GRID_LEVELS=0,1,2,3,4 GRID_PAIRS=1 cargo test --features private-hosted grid_batch1 -- --ignored --nocapture`
 - Test: `duel_probe.rs::grid_batch1` (commit 7ba6b83). Real `process_action`, practice policy on both sides. Cells = base unit with up to 1 (or 2 with GRID_PAIRS=1) genes raised to levels 0..4 (hp 100/110/120/135/150, speed 10/14/18/24/30, power 20/25/30/36/40, energy 30/33/36/40/45) vs the base 100/10/20/30. 4 variants per cell (swap positions x who moves first).
 - CSV columns: cell,rep,swap_pos,b_first,a_hp,a_speed,a_power,a_energy,b_hp,b_speed,b_power,b_energy,winner,a_alive,a_hp_left,b_alive,b_hp_left,actions. Sample: `/downloads/grid_batch1_sample.csv` (452 duels).
-- Measured locally on 1 CPU: 452 duels in 2.2 s of test time (about 5 ms per duel); build about 14 s. 1 million duels is roughly 1.4 h on one core; Colab CPU cores scale it by parallel processes.
+- Measured locally on 1 CPU: 452 duels in 2.2 s of test time (about 5 ms per duel); build about 14 s. 1 million duels is roughly 1.4 h on one core; more CPU cores scale it by parallel processes.
 - Determinism: repeating a cell gives identical results (checked, 0 differences in 60 duels), so GRID_REPS adds nothing. Volume must come from wider grids (finer levels, 3 and 4 gene combos, other opponents than the base unit), not repetition. Levels are currently a fixed table in the test; make them configurable when launching.
 - Limits: genes only, automatic policy; no perk, no human decisions; not market value, not balance against humans. Damage/kills/ticks per unit still not recorded.
 - Hook: results feed the stats+perk value base; unit identity and snapshot stay unchanged.
 
-## Delivery rules (Ivan, 30 Nov 11:54)
-- Colab has no queue: send work directly when it is time.
-- AG has its own worker that picks the best option among what it receives. Every AG package starts with a short pitch on why it is the best option: what Ivan's project gains if AG takes it first (impact, prior evidence, cost, risk if postponed), then the header NEW/EXISTING window + folder. Packages are large, never crumbs.
-- Pitch draft for batch 1 (use only if Colab fails): Impact: first measured value curve per stat, the base for pricing synthetics and for balance. Evidence: the test runs and writes CSV locally (452 duels in 2.2 s, deterministic, sample included). Cost: CPU only, no paid services. Risk if postponed: market pricing and stat balance stay guesses. Scope is genes only with automatic policy; no perk, no humans.
+## Delivery rules (owner, 30 Nov)
+- Launch time and environment are decided by the owner at run time.

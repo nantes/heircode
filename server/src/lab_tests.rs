@@ -26,7 +26,7 @@ mod integration_tests {
         let owner=state.teams[1].player_id.clone();let ids:Vec<_>=state.teams[1].entities.iter().map(|e|&e.id).collect();
         GameMessage::GameOver{winner_id:state.teams[0].player_id.clone(),score:0,surrender:Some(crate::messages::SurrenderOutcome{player_id:owner,survivors:state.entities.iter().filter(|e|ids.contains(&&e.id)&&e.hp>0).map(|e|e.id.clone()).collect(),casualties:state.entities.iter().filter(|e|ids.contains(&&e.id)&&e.hp<=0).map(|e|e.id.clone()).collect(),reward_penalty_pending_balance:true,roster_persisted:false})}
     }
-    /// AG review F-01 and F-10 (verified by reading the code first): a voided match must refuse a late terminal result,
+    /// Independent review F-01 and F-10 (verified by reading the code first): a voided match must refuse a late terminal result,
     /// a staged terminal result must refuse a void, and one failing pending row must not leave the others unsettled.
     #[tokio::test]
     #[ignore = "requires an isolated laboratory PostgreSQL fixture"]

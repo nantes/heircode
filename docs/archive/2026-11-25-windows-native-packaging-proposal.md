@@ -1,8 +1,8 @@
 # Windows-native packaging proposal, not yet executed
 
 Prepared 25 November 2026, 17:00 CET. This is a proposed local build and test
-path for an existing Windows development environment. It has not been sent to
-AG or executed on Windows. It is not a claim that the game is ready to play.
+path for an existing Windows development environment. It has not been
+executed on Windows. It is not a claim that the game is ready to play.
 
 ## Why this path is distinct
 

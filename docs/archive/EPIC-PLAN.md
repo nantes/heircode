@@ -9,14 +9,14 @@ Starting HEAD: `07a4962` (`main`)
 ## 1. Scope, Product Context, and Authority Hierarchy
 
 ### Authority Hierarchy
-1. **Primary Authority (`AG-EPIC.md`, `BASELINE.txt`) & Approved Direction (`DECISIONS.md` 2026-11-29)**:
+1. **Primary Authority (the epic plan document, `BASELINE.txt`) & Approved Direction (`DECISIONS.md` 2026-11-29)**:
    - Core rules: permadeath (`0 HP = permanent death`, no silent resurrection/replenishment) must never be altered to satisfy tests.
    - Modes:
      - **Consequence-free practice** vs bots (`lab_matches.free_practice = TRUE`, kill switch `MEOW_FREE_PRACTICE_DISABLED=1`).
      - **Normal / hosted competition** (`free_practice = FALSE`), persisting permanent casualties, destroyed class chips, `lab_outcome_units`, and `club::settle`.
      - **PvP direction**: bounded online matchmaking queue, one ranking per user, A/B as rating bands (legacy multi-week fixture/championship schedules in `docs/` and `shared_league.rs` are historical and NOT required), bounded freeze on disconnect then surrender with survivors kept.
 2. **Historical Context (`DECISIONS.md`, `docs/2026-11-25-*.md`, `docs/2026-11-29-*.md`)**:
-   - Used to understand prior engineering guarantees, threat surfaces, and schemas (`AG-MeowWeb-01`), without overriding the 2026-11-29 direction.
+   - Used to understand prior engineering guarantees, threat surfaces, and schemas (the private web pilot package), without overriding the 2026-11-29 direction.
 
 ### Decided vs. Open / Configurable Items
 - **Owner-Decided (do not reopen)**:
@@ -33,7 +33,7 @@ Starting HEAD: `07a4962` (`main`)
 
 ### Platform Context
 - This epic is executed natively on **Windows x64** (`rustc 1.96.1`, `x86_64-pc-windows-msvc`) using an ephemeral official **PostgreSQL 18.7** (`postgresql-18.7-2-windows-x64-binaries.zip`) runtime initialized and destroyed locally outside the repository.
-- Per `AG-EPIC.md` and `SOURCE-BUILD.md`, native Windows packaging/Linux runtime equivalence is explicitly noted in our verification boundary (server/DB protocol tests run on native Windows + real PG 18.7; Linux `SIGKILL`/filesystem symlink parity is noted where platform-specific).
+- Per the epic plan document and the source handoff note, native Windows packaging/Linux runtime equivalence is explicitly noted in our verification boundary (server/DB protocol tests run on native Windows + real PG 18.7; Linux `SIGKILL`/filesystem symlink parity is noted where platform-specific).
 
 ---
 
@@ -214,7 +214,7 @@ These concrete hypotheses were identified during W0 static code reading. Each mu
 ## 7. Unknowns & Owner Decisions Tracker
 
 ### Unknowns (Observed in W0)
-- `server/src/rating.rs` does not exist in this tree (confirmed in `AG-EPIC.md` & repo survey); `rankings` table + `ranked.rs` remain unwired legacy units relative to `meow_clubs` / `lab_*`.
+- `server/src/rating.rs` does not exist in this tree (confirmed in the epic plan document & repo survey); `rankings` table + `ranked.rs` remain unwired legacy units relative to `meow_clubs` / `lab_*`.
 - Live PvP multi-human match creation / queue-matching endpoint does not yet exist in `hosted_encounter.rs` (only 1-human solo `start_practice_core` against scheduled/practice bot rivals exists; PvP match creation & W5 disconnect interact cleanly around `lab_matches` + `meow_writer_leases` + `/ws`).
 - Production scale parameters (max concurrent matches per instance for blocking `checkpoint_typed`, `claim_window` upper bound vs number of orphaned matches) are unmeasured under multi-match load.
 

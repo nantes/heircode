@@ -15,7 +15,7 @@ Branch `integ-epic-1`. Scope of every claim below: local demo and embedded Postg
 - Demo and browser runs: `local_ranked_demo_server` test with `MEOW_DEMO_OUT`, `MEOW_DEMO_DIST`, optional `MEOW_DEMO_UNSEEDED=1`; scripts `rq-*.mjs`, `un-*.mjs` (copies in the delivery folder).
 
 ## Provisional, local, not approved
-45 s single-absence window; 5 min restore margin after a restart; 24 h annulment notice retention. AG freeze budget and cooldown ladder are not wired.
+45 s single-absence window; 5 min restore margin after a restart; 24 h annulment notice retention. Freeze budget and cooldown ladder are not wired.
 
 ## Open, not decided
 - Present player reloads while the rival is already absent: sequence and consequence recorded in `2026-11-29-ranking-queue-integration-gaps.md`; no recommendation yet.
@@ -25,7 +25,7 @@ Branch `integ-epic-1`. Scope of every claim below: local demo and embedded Postg
 ## Known gaps, by risk
 1. Process failure: single process, in-memory queue and timers. A kill (SIGKILL) of the real server in the middle of a ranked match and the restart path have only been exercised by tests that simulate shutdown, not by killing the process. Highest value next.
 2. A confirmed external outage is not detected; only our own restart vs absence is recorded.
-3. Wide suite: `cargo test --offline --features private-hosted` at commit after 1bfe04f: 528 passed, 0 failed, 68 ignored (the ignored ones need PG and are run through the harness scripts; only the ranked ones and W2/baseline were run). AG mutants not run by me.
+3. Wide suite: `cargo test --offline --features private-hosted` at commit after 1bfe04f: 528 passed, 0 failed, 68 ignored (the ignored ones need PG and are run through the harness scripts; only the ranked ones and W2/baseline were run). mutation runs not executed.
 4. Annulment notice relies on the connection being open; a disconnected client only gets it from `/me/last-voided`.
 5. UI flag for "rival away" lives in the tab; after a reload it is rebuilt from the server message at re-join.
 

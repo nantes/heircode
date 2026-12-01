@@ -1,5 +1,5 @@
 //! Local presence/queue service over the pure rating_queue core. In-memory, process-local, routes exist only under test/local-hosted.
-//! It never starts a match: a found pair is a reservation that only reports "pair_found" (the participant-as-rival guard and settlement stay with AG's lifecycle).
+//! It never starts a match: a found pair is a reservation that only reports "pair_found" (the participant-as-rival guard and settlement stay with the match-lifecycle track).
 //! One lock guards all state, so every operation is atomic: a user is in at most one pair, joins and polls are idempotent.
 #![allow(dead_code)]
 use crate::rating_queue::{self as q, Entry, QueueConfig, Status};
@@ -25,7 +25,7 @@ struct Inner {
     /// Counts successful starts, so a later rematch of the same pair gets a fresh request id while a retry after failure keeps the same one.
     seq: u64,
     /// Per-instance value mixed into request ids: `seq` restarts at 0 with the process, and request ids are persisted, so without it
-    /// a rematch of the same pair after a restart would collide with an old encounter (AG F-02).
+    /// a rematch of the same pair after a restart would collide with an old encounter (review F-02).
     nonce: u64,
 }
 
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn leaving_while_the_start_is_in_flight_and_failing_does_not_strand_the_rival() {
-        // AG review F-06: pair kept after the leaver's entry is gone, rival stuck in PairFound forever.
+        // Independent review F-06: pair kept after the leaver's entry is gone, rival stuck in PairFound forever.
         let s = svc();
         s.join("a", 1500.0, T); s.join("b", 1520.0, T);
         assert!(matches!(s.poll("a", T + 1), View::PairFound { .. }));
@@ -214,7 +214,7 @@ mod tests {
     }
     #[test]
     fn a_restarted_queue_does_not_reuse_the_request_id_of_an_old_encounter() {
-        // AG review F-02: seq restarts at 0 and request ids are persisted per owner.
+        // Independent review F-02: seq restarts at 0 and request ids are persisted per owner.
         let ids: Vec<String> = (0..2).map(|_| {
             let s = svc();
             s.join("a", 1500.0, T); s.join("b", 1520.0, T);

@@ -57,7 +57,7 @@ pub fn arm_absence(st: std::sync::Arc<crate::AppState>, sid: String, who: String
 /// `restored`: the absence exists because this process just restored the encounter (own restart), recorded as the annulment reason.
 pub fn arm_absence_ex(st: std::sync::Arc<crate::AppState>, sid: String, who: String, extra: std::time::Duration, restored: bool) {
     // Insert the absence and decide on the episode under the same registry lock, so a player who reconnects in between
-    // cannot leave an episode behind with nobody absent (AG F-04). Lock order: registry, then episodes.
+    // cannot leave an episode behind with nobody absent (review F-04). Lock order: registry, then episodes.
     let (generation, ep) = {
         let mut r = reg().lock().unwrap();
         let generation = *r.entry((sid.clone(), who.clone())).or_insert_with(|| GEN.fetch_add(1, Ordering::SeqCst));
@@ -137,7 +137,7 @@ mod tests {
     use super::*;
     #[test]
     fn an_episode_with_nobody_absent_never_voids_and_is_dropped() {
-        // AG F-04 (race A): both absent starts an episode, both reconnect, the episode must not annul a live match.
+        // Review F-04 (race A): both absent starts an episode, both reconnect, the episode must not annul a live match.
         let sid = "lab_presence_episode_race";
         clear(sid);
         mark_absent(sid, "a"); mark_absent(sid, "b");

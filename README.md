@@ -1,8 +1,7 @@
 # HEIRCODE
 
-A private online PvP breeding game directed by Ivan Cetta and built with an
-AI-assisted workflow. Previously known by the working title "Meow"
-(Proyecto Poligono).
+A private online PvP breeding game. Raise synthetics, mix their traits and
+take your team through permadeath leagues and seasonal championships.
 
 ## What it is
 

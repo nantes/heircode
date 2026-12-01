@@ -1,7 +1,7 @@
 # Hosted Preparation & Atomic Encounter Creation Protocol
 
 Date: 2026-11-25  
-Work Order: `AG-MeowWeb-01`
+Work order: private web pilot
 
 This document defines the server-authoritative contract for authenticated club preparation, equipment/formation mutation, and atomic hosted encounter creation with PostgreSQL writer ownership (`meow_writer_leases`).
 

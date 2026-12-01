@@ -1,4 +1,4 @@
-# Private Web Pilot Runbook (`AG-MeowWeb-01` Reference)
+# Private Web Pilot Runbook
 
 Status: **NOT DEPLOYED / NOT READY FOR REAL USERS**.  
 Date: 2026-11-25  

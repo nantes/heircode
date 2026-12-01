@@ -30,7 +30,7 @@ Starting values below are EXPERIMENTAL and reversible, read from config; they ar
 - Decay after grace: 5 displayed points per day, cap 120 per absence, floor 1100 (nobody falls below the floor, Showdown-style), decay touches only the displayed rating. Never units or lineage.
 - Uncertainty (matchmaking): grows with absence from 50 to 350 over about 100 days (Glicko-style), shrinks with each match, so a returner converges fast either way (Overwatch/Lichess observed behaviour).
 - Explainability: the UI shows "Rank (visible)" separate from "Matchmaking confidence"; before decay starts it shows "X days of grace left".
-## Simulation (arithmetic on the policy, not player behaviour; script research/decay_sim.py, output decay_sim_output.txt)
+## Simulation (arithmetic on the policy, not player behaviour; script ../archive/decay_sim.py, output ../archive/decay_sim_output.txt)
 Start 1500 unless noted: 14d absence -> 1500, 28d -> 1500, 60d -> 1410 (-90), 180d -> 1380 (cap -120), start 1200 and 180d -> 1100 (floor). Plays every 20d or every 40d vs similar rival -> 1500, no decay. Plays every 20d only vs a 1100 rival: rule ON the displayed rating drifts to 1235 (the farm stops holding the rank), rule OFF it stays 1500. v1 (28d grace, 8/day, cap 150) bled a player who plays every 40d down to the floor while still playing, so it was rejected.
 Not simulated: wins and losses, population effects, whether 42 days fits real play patterns, pile-up at the floor (Blizzard's reported side effect). The numbers need playtest data to tune.
 
