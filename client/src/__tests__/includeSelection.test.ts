@@ -21,7 +21,7 @@ describe("lineup selection by include checkbox", () => {
     const boxes = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
     const labels = boxes.map((b) => (b.closest("label")?.textContent || "(no label)").trim().slice(0, 40));
     console.log("CHECKBOXES", JSON.stringify(labels));
-    const byLabel = (id: number) => boxes.find((b) => (b.closest("label")?.textContent || "").includes("Incluir #" + id + "") && !(b.closest("label")?.textContent || "").includes("Incluir #" + id + "0"))!;
+    const byLabel = (id: number) => boxes.find((b) => new RegExp(`nº ${id}(?!\\d)`).test(b.closest("label")?.textContent || ""))!;
     for (const id of [97, 92, 93]) { const b = byLabel(id); expect(b, "checkbox for #" + id).toBeTruthy(); b.click(); }
     const save = document.getElementById("club-save-lineup") as HTMLButtonElement;
     save.click();
