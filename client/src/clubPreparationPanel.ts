@@ -185,7 +185,7 @@ export function renderClubPreparationPanel(
     next.onclick = () => manage("advance");
     const mode = document.createElement("p");
     mode.textContent = `Próximo: ${{ friendly: "amistoso", league: "liga", cup: "copa", championship: "campeonato" }[club.competition.mode] || club.competition.mode} · ${club.competition.table ? `Liga ${club.competition.table.tier}` : `División ${club.competition.division}`} · Temporada ${club.competition.season} · ${plural(club.competition.points,"punto","puntos")}`;
-    if (isHosted) mode.textContent = "Modo local contra bots, aparte del ranking · " + mode.textContent;
+    if (isHosted) mode.textContent = "Los modos contra bots (amistoso, liga y copa locales) son práctica aparte: no cuentan para el ranking ni para tu banda.";
     section.append(h, mode, clock, next);
 
     const expiring = club.units.filter(
