@@ -191,6 +191,20 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
         if let (Some(reason),Some(map))=(reason,body.as_object_mut()){map.insert("reason".into(),serde_json::to_value(reason).unwrap_or(serde_json::Value::Null));}
         Json(body).into_response()
     }
+    /// Ends only the caller's own session: the cookie token (already verified by `require_session`, which also checked Origin for
+    /// this POST) is digested and marked revoked; the cookie is cleared. Idempotent. Open sockets drop at the next session watch.
+    #[cfg(any(test,feature="local-hosted"))]
+    async fn logout(State(state):State<Arc<crate::AppState>>,headers:axum::http::HeaderMap)->Response{
+        use sha2::{Digest,Sha256};
+        let Some(pool)=state.pool.as_ref() else {return StatusCode::SERVICE_UNAVAILABLE.into_response();};
+        let token=headers.get(header::COOKIE).and_then(|v|v.to_str().ok()).and_then(|c|c.split(';').filter_map(|p|p.trim().strip_prefix("meow_session=")).next()).unwrap_or("");
+        if token.len()!=64||!token.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){return StatusCode::UNAUTHORIZED.into_response();}
+        let digest=Sha256::digest(token.as_bytes()).to_vec();
+        match sqlx::query("UPDATE meow_private_sessions SET revoked_at=clock_timestamp() WHERE token_digest=$1 AND revoked_at IS NULL").bind(digest).execute(pool).await{
+            Ok(_)=>{let mut r=StatusCode::NO_CONTENT.into_response();r.headers_mut().insert(header::SET_COOKIE,"meow_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict".parse().unwrap());r}
+            Err(_)=>StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
     /// Read-only rating display for the authenticated player only (the key is the verified id, never a request value).
     #[cfg(any(test,feature="local-hosted"))]
     async fn my_rating(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>)->Response{
@@ -401,6 +415,7 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
     let router=router
         .route("/me/match",get(admission))
         .route("/me/rating",get(my_rating))
+        .route("/session/logout",axum::routing::post(logout))
         .route("/me/last-voided",get(my_last_voided))
         .route("/me/queue",get(queue_status).post(queue_join).delete(queue_leave))
         .route("/me/queue/ready",axum::routing::post(queue_ready))
