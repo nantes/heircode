@@ -17,12 +17,14 @@ import {readTrialChoices,readTrialOrder} from "./preparation";
 import type { GameMessage, GameState, SkillType } from "./messages";
 import { SocketService } from "./socket";
 import { RankingScene } from "./RankingScene";
-import { syntheticAvatarElement } from "./syntheticAvatar";
+import { syntheticAvatarElement, registerSyntheticAtlas } from "./syntheticAvatar";
 
 const GRID_SIZE = 48;
 const MAP_WIDTH = 12;
 const MAP_HEIGHT = 10;
 const AUTHENTICATED_CLIENT=import.meta.env.VITE_MEOW_HOSTED==="1"||new URLSearchParams(location.search).get("hosted")==="1";
+// Feature flag (OFF by default): arena sprites from the synthetic atlas. Ivan turns it on with ?arenaSynth=1 (persisted in localStorage).
+const SYNTH_ARENA=(()=>{try{const on=new URLSearchParams(location.search).get("arenaSynth")==="1"||localStorage.getItem("meow.arenaSynth")==="1";if(new URLSearchParams(location.search).get("arenaSynth")==="1")localStorage.setItem("meow.arenaSynth","1");return on;}catch{return false;}})();
 let authenticatedSession:HostedSession|null=null;
 const PREVIEW_BUILD=import.meta.env.VITE_MEOW_PREVIEW==="1";
 const SAME_ORIGIN_BUILD=PREVIEW_BUILD||import.meta.env.VITE_MEOW_HOSTED==="1";
@@ -122,11 +124,12 @@ class Entity extends Phaser.GameObjects.Sprite {
     gridX: number,
     gridY: number,
     type: ShapeType,
+    synth?: { key: string; frame: string } | null,
   ) {
-    const texture = `${type}_tex`;
+    const texture = synth ? synth.key : `${type}_tex`;
     const x = gridX * GRID_SIZE + GRID_SIZE / 2;
     const y = gridY * GRID_SIZE + GRID_SIZE / 2;
-    super(scene, x, y, texture);
+    super(scene, x, y, texture, synth?.frame);
 
     this.id = id;
     this.shapeType = type;
@@ -137,8 +140,9 @@ class Entity extends Phaser.GameObjects.Sprite {
 
     scene.add.existing(this);
     this.setInteractive();
+    if (synth) this.setDisplaySize(GRID_SIZE * 0.9, GRID_SIZE * 0.9);
 
-    if(scene.game.renderer.type===Phaser.WEBGL){
+    if(!synth&&scene.game.renderer.type===Phaser.WEBGL){
       this.setPostPipeline(LiquidPipeline);
       this.fx = this.getPostPipeline(LiquidPipeline) as LiquidPipeline;
       const colors = { triangle: 0xff5555, square: 0x55ff55, circle: 0x5555ff };
@@ -244,6 +248,39 @@ class Entity extends Phaser.GameObjects.Sprite {
 
 export class ArenaScene extends Phaser.Scene {
   private entities: Entity[] = [];
+  private synthAtlasKey: string | null = null;
+
+  /** Feature-flagged (OFF by default): arena sprites from the synthetic atlas. Ivan turns it on with ?arenaSynth=1 (or localStorage meow.arenaSynth=1). No effect without combat_genes. */
+  private synthFrameFor(id: string): { key: string; frame: string } | null {
+    if (!SYNTH_ARENA || !this.synthAtlasKey) return null;
+    const frame = `unit-${id}`;
+    try {
+      if (!this.textures.get(this.synthAtlasKey)?.has(frame)) return null;
+    } catch {
+      return null;
+    }
+    return { key: this.synthAtlasKey, frame };
+  }
+
+  private ensureSynthAtlas(state: GameState): void {
+    if (!SYNTH_ARENA || this.synthAtlasKey || !state.combat_genes) return;
+    const units = state.entities
+      .filter((s) => state.combat_genes?.[s.id])
+      .map((s) => {
+        const g = state.combat_genes![s.id];
+        return {
+          id: s.id,
+          shape: s.shape.toLowerCase(),
+          genes: { hp: g.hp_gen, speed: g.speed_gen, power: g.power_gen, energy: g.energy_gen },
+          chipEquipped: true, // ranked/hosted combat admits equipped adults only
+          mutation: g.mutation ?? null,
+          stage: "adult" as const,
+        };
+      });
+    if (!units.length) return;
+    this.synthAtlasKey = `synth-arena-${units.map((u) => u.id).join("-")}`;
+    registerSyntheticAtlas(this, this.synthAtlasKey, units, 96);
+  }
   private activeEntity: Entity | null = null;
   private socketService!: SocketService|ExtractionSocket|HostedSession;
   private portalGraphic:Phaser.GameObjects.Graphics|null=null;
@@ -760,10 +797,11 @@ dock.append(controls,help);document.getElementById("app")?.append(dock);{const h
         if(EXTRACTION_TRIAL){const removed=this.entities.filter(e=>!state.entities.some(u=>u.id===e.id));for(const e of removed){this.unitLabels.get(e.id)?.destroy();this.unitLabels.delete(e.id);e.destroy();}this.entities=this.entities.filter(e=>state.entities.some(u=>u.id===e.id));}
         if(LOADOUT_EXPERIMENT){if(!this.pitLayer)this.pitLayer=this.add.graphics().setDepth(-1);this.pitLayer.clear();for(const[x,y]of state.trial_pits||[]){this.pitLayer.fillStyle(0x050505,1).fillRect(x*GRID_SIZE+2,y*GRID_SIZE+2,GRID_SIZE-4,GRID_SIZE-4);this.pitLayer.lineStyle(3,0xcc5577,1).strokeRect(x*GRID_SIZE+5,y*GRID_SIZE+5,GRID_SIZE-10,GRID_SIZE-10);this.pitLayer.lineBetween(x*GRID_SIZE+10,y*GRID_SIZE+10,(x+1)*GRID_SIZE-10,(y+1)*GRID_SIZE-10);this.pitLayer.lineBetween((x+1)*GRID_SIZE-10,y*GRID_SIZE+10,x*GRID_SIZE+10,(y+1)*GRID_SIZE-10);}}
         if(LOADOUT_EXPERIMENT){this.wallLayer??=this.add.graphics().setDepth(0);this.wallLayer.clear();for(const[x,y]of state.trial_debris||[]){this.wallLayer.fillStyle(0x665d49,.7).fillRect(x*48+4,y*48+4,40,40);this.wallLayer.lineStyle(2,0xa49371).lineBetween(x*48+8,y*48+8,x*48+34,y*48+34);}for(const w of state.trial_walls||[]){if(w.hp<=0)continue;this.wallLayer.fillStyle(0x887b65).fillRect(w.x*48+3,w.y*48+3,42,42);this.wallLayer.fillStyle(0xd9c7a0).fillRect(w.x*48+6,w.y*48+35,36*w.hp/30,6);this.wallLayer.lineStyle(2,0xddd0b4).strokeRect(w.x*48+3,w.y*48+3,42,42);}}
+        this.ensureSynthAtlas(state);
         state.entities.forEach((s) => {
           let e = this.entities.find((ent) => ent.id === s.id);
           if (!e) {
-            e = new Entity(this, s.id, s.x, s.y, s.shape.toLowerCase() as ShapeType);
+            e = new Entity(this, s.id, s.x, s.y, s.shape.toLowerCase() as ShapeType, this.synthFrameFor(s.id));
             e.stats.hp = state.combat_genes?.[s.id]?.max_hp??s.hp;
             e.currentHp = s.hp;
             this.entities.push(e);
