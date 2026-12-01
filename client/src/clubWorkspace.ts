@@ -45,7 +45,7 @@ export function arrangeClubWorkspace(panel:HTMLElement,report:Report,hosted=fals
   overview.textContent=`${unavailable} · edad ${life?report.club.day-life.born:'?'}/40\n${unit?.life==='alive'?`${unit.combat_hp??'?'} HP · ${unit.combat_ap??'?'} AP · potencia ${unit.power_percent??'?'}% · paso ${unit.move_range??'?'}`:'No puede volver al combate'}`;overview.style.whiteSpace='pre-line';
   const detail=document.createElement('details');detail.id=`club-unit-${id}`;const summary=document.createElement('summary');summary.textContent='Ver genes, formación y equipo';detail.append(summary);
   const include=[...field.querySelectorAll<HTMLLabelElement>(':scope > label')].find(l=>l.querySelector('input[type=checkbox]'));
-  const all=[...field.childNodes].filter(n=>n!==legend&&n!==include);detail.append(...all);
+  const all=[...field.childNodes].filter(n=>n!==legend&&n!==include&&!(n instanceof HTMLElement&&n.classList.contains('meow-synth-avatar')));detail.append(...all);
   if(include)field.append(include);field.append(overview,detail);roster.append(field);
  }
  const order=panel.querySelector('#saved-order');if(order)order.before(roster);else panel.append(roster);

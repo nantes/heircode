@@ -1,4 +1,5 @@
 import { mutationLine } from "./mutationLabel";
+import { syntheticAvatarElement } from "./syntheticAvatar";
 import { arrangeClubWorkspace, clubModeLabel } from "./clubWorkspace";
 import { addCycleDecision, plural } from "./clubDecision";
 const shapeName = (shape: string) => ({ triangle: "Filo", square: "Placa", circle: "Orbe" } as Record<string, string>)[shape] || shape;
@@ -667,6 +668,29 @@ export function renderClubPreparationPanel(
     const legend = document.createElement("legend");
     legend.textContent = `${{ triangle: "Filo", square: "Placa", circle: "Orbe" }[unit.shape] || unit.shape} · nº ${unit.id}`;
     field.append(legend);
+
+    {
+      const life0 = lifeFor(unit.id);
+      const avatar = syntheticAvatarElement({
+        id: String(unit.id),
+        shape: unit.shape,
+        genes: {
+          hp: unit.genes?.hp_gen ?? 100,
+          speed: unit.genes?.speed_gen ?? 10,
+          power: unit.genes?.power_gen ?? 20,
+          energy: unit.genes?.energy_gen ?? 30,
+        },
+        chipEquipped: !!report.chips?.some((c) => c.entity_id === unit.id && !c.destroyed && !!c.ability),
+        mutation: life0?.mutation ?? null,
+        stage: club && life0 && club.day < life0.adult_at ? "infant" : "adult",
+        fatigue: !!(club && life0 && club.day < life0.fatigue_until),
+        damage: life0 ? Math.max(0, Math.min(3, 2 - life0.condition)) : 0,
+      }, 72);
+      avatar.style.float = "right";
+      avatar.style.margin = "0 0 4px 8px";
+      if (unit.life !== "alive") avatar.style.opacity = "0.4";
+      field.append(avatar);
+    }
 
     const stats = document.createElement("p");
     stats.textContent =

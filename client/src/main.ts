@@ -17,6 +17,7 @@ import {readTrialChoices,readTrialOrder} from "./preparation";
 import type { GameMessage, GameState, SkillType } from "./messages";
 import { SocketService } from "./socket";
 import { RankingScene } from "./RankingScene";
+import { syntheticAvatarElement } from "./syntheticAvatar";
 
 const GRID_SIZE = 48;
 const MAP_WIDTH = 12;
@@ -747,7 +748,8 @@ dock.append(controls,help);document.getElementById("app")?.append(dock);{const h
             const ordered=[...state.entities].sort((a,b)=>(ownIds.includes(b.id)?1:0)-(ownIds.includes(a.id)?1:0));
             bars.replaceChildren(...ordered.map(u=>{const g=state.combat_genes?.[u.id];const maxHp=g?.max_hp??Math.max(u.hp,1);const maxAp=g?.max_ap??Math.max(u.ap,0);const active=u.id===state.current_turn;
               const card=document.createElement("div");Object.assign(card.style,{background:"#141c2c",border:active?"2px solid #e8c25a":"1px solid #26334c",borderRadius:"10px",padding:"8px 10px",opacity:u.hp>0?"1":"0.45"});
-              const head=document.createElement("div");Object.assign(head.style,{display:"flex",justifyContent:"space-between",alignItems:"baseline",fontSize:"13px",marginBottom:"6px"});
+              const head=document.createElement("div");Object.assign(head.style,{display:"flex",justifyContent:"space-between",alignItems:"baseline",fontSize:"13px",marginBottom:"6px",gap:"6px"});
+              if(g){head.append(syntheticAvatarElement({id:String(u.id),shape:u.shape,genes:{hp:g.hp_gen,speed:g.speed_gen,power:g.power_gen,energy:g.energy_gen},chipEquipped:true,mutation:g.mutation??null,stage:"adult"},36));}
               const name=document.createElement("span");name.textContent=(active?"▸ ":"")+`#${u.id}`;if(active)name.style.fontWeight="700";
               const hpText=document.createElement("span");hpText.textContent=`${u.hp}/${maxHp} HP`;hpText.style.color="#93a4c4";
               head.append(name,hpText);
