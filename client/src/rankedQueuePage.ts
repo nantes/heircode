@@ -4,26 +4,66 @@ type Season = { matches: number; min_matches: number; ends_at_utc: number; eligi
 type Rating = { state: "ok"; rating: number; band: string; provisional_note: string | null; days_absent: number; grace_days_left: number; decayed_points: number; season?: Season } | { state: "unavailable"; reason: string };
 type Queue = { state: "not_queued" } | { state: "waiting"; waited_secs: number; window: number } | { state: "no_rival_now" } | { state: "disconnected" } | { state: "rival_left" } | { state: "pair_found"; rival_rating: number; you_ready: boolean; rival_ready: boolean } | { state: "match_started"; match_id: string } | { state: "start_failed" } | { state: "unavailable"; reason: string };
 const root = document.getElementById("rq-root")!;
-Object.assign(document.body.style, { margin: "0", background: "#15181d", color: "#f1f3f6", font: "17px system-ui", lineHeight: "1.5" });
-Object.assign(root.style, { maxWidth: "560px", margin: "auto", padding: "24px" });
+const css = `
+[hidden]{display:none !important;}
+body { margin:0; background:#12151c; color:#e8ebf2; font:15px/1.45 -apple-system,"Segoe UI",Roboto,system-ui,sans-serif; }
+#rq-root { max-width:520px; margin:auto; padding:32px 16px; }
+.rq-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:18px; }
+.rq-head h1 { font-size:20px; letter-spacing:.5px; margin:0; }
+.rq-head span { color:#9aa3b5; font-size:11px; }
+.card { background:#1c2230; border-radius:14px; padding:20px; margin-bottom:16px; }
+.rq-top { display:flex; justify-content:space-between; align-items:center; gap:16px; }
+.rq-num { font-size:44px; font-weight:800; line-height:1; }
+.rq-lbl { color:#9aa3b5; font-size:11px; text-transform:uppercase; letter-spacing:1.2px; margin-bottom:6px; }
+.rq-band { text-align:center; }
+.rq-badge { width:64px; height:64px; border-radius:16px; display:flex; align-items:center; justify-content:center; font-size:32px; font-weight:800; margin:0 auto; }
+.rq-badge.band-B { background:linear-gradient(160deg,#3b4a6b,#26324d); border:2px solid #7aa2f7; color:#7aa2f7; }
+.rq-badge.band-A { background:linear-gradient(160deg,#5a4a1e,#3d3113); border:2px solid #e8c25a; color:#e8c25a; }
+.chip { display:inline-flex; align-items:center; gap:5px; background:#232b3d; color:#9aa3b5; border:0; border-radius:999px; padding:4px 10px; font-size:12px; margin-top:10px; position:relative; cursor:help; font-family:inherit; }
+.chip b { color:#e8ebf2; font-weight:600; }
+.chip .tip { display:none; position:absolute; top:135%; left:0; width:min(250px,78vw); background:#0d1017; border:1px solid #2b3448; border-radius:10px; padding:10px 12px; color:#e8ebf2; font-size:12.5px; text-align:left; z-index:5; box-shadow:0 8px 24px rgba(0,0,0,.5); cursor:default; }
+.chip.open .tip { display:block; }
+hr.rq-sep { border:0; border-top:1px solid #2b3448; margin:18px 0; }
+.rq-season-row { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.rq-close { color:#9aa3b5; font-size:12px; white-space:nowrap; }
+.rq-segs { display:flex; gap:4px; margin:10px 0 8px; }
+.rq-segs i { flex:1; height:10px; border-radius:3px; background:#2b3448; }
+.rq-segs i.on { background:#e8c25a; }
+.rq-sub { color:#9aa3b5; font-size:12.5px; }
+details.rq-more { margin:2px 0 18px; }
+details.rq-more summary { text-align:center; color:#9aa3b5; font-size:13px; cursor:pointer; list-style:none; }
+details.rq-more summary::after { content:" ▾"; }
+details.rq-more[open] summary::after { content:" ▴"; }
+details.rq-more .body { background:#1c2230; border-radius:12px; padding:14px 16px; margin-top:10px; color:#b8c0cc; font-size:13.5px; display:grid; gap:8px; }
+#rq-queue { text-align:center; color:#9aa3b5; font-size:13px; min-height:20px; margin:0 0 12px; }
+#rq-next { text-align:center; color:#e8c25a; font-size:13px; margin:0 0 12px; }
+button.rq-go { display:block; width:100%; background:#e8c25a; color:#221a05; border:0; border-radius:12px; padding:16px; font-size:17px; font-weight:700; cursor:pointer; font-family:inherit; }
+button.rq-go:disabled { opacity:.45; cursor:default; }
+button.rq-cancel { display:block; width:100%; background:transparent; color:#e8ebf2; border:1px solid #4a5568; border-radius:12px; padding:12px; font:14px inherit; cursor:pointer; margin-top:10px; }
+a.rq-roster { display:block; text-align:center; color:#9db4e8; font-size:13.5px; margin-top:14px; text-decoration:none; }
+button.rq-logout { display:block; margin:26px auto 0; padding:6px 0; background:none; border:0; color:#9aa3b5; font:12px inherit; text-decoration:underline; cursor:pointer; }
+a.rq-openlink { display:none; width:100%; text-align:center; background:#e8c25a; color:#221a05; border-radius:12px; padding:16px; font-weight:700; text-decoration:none; margin-top:10px; box-sizing:border-box; }
+@media (max-width:480px){ .rq-num{font-size:38px} .rq-badge{width:56px;height:56px;font-size:28px} }
+`;
+const styleEl = document.createElement("style"); styleEl.textContent = css; document.head.appendChild(styleEl);
 const h = (tag: string, id?: string): any => { const e = document.createElement(tag); if (id) e.id = id; return e; };
-const title = h("h1"); title.textContent = "Meow · ranking y cola";
-const note = h("p"); note.textContent = "Versión local de prueba. Cuando los dos estén listos, el servidor crea el encuentro.";
-const ratingBox = h("section", "rq-rating"); const queueBox = h("section", "rq-queue"); queueBox.setAttribute("role", "status");
-const join = h("button", "rq-join"); join.textContent = "Buscar rival";
-const leave = h("button", "rq-leave"); leave.textContent = "Cancelar búsqueda";
-const ready = h("button", "rq-ready"); ready.textContent = "Listo con mi alineación guardada"; ready.hidden = true;
-for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit", borderRadius: "4px", cursor: "pointer" });
-for (const b of [join, ready]) Object.assign(b.style, { background: "#e8c25a", color: "#15181d", border: "none", fontWeight: "700" });
-Object.assign(leave.style, { background: "transparent", color: "#f1f3f6", border: "1px solid #4a5568" });
-for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#222833", padding: "16px", borderRadius: "8px", margin: "16px 0" });
-const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/?hosted=1"; open.hidden = true; 
-Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", background: "#e8c25a", color: "#15181d", borderRadius: "4px", textDecoration: "none", boxSizing: "border-box" }); open.style.display = "none";
-const next = h("div", "rq-next"); Object.assign(next.style, { margin: "8px 0", color: "#e8c25a" }); next.hidden = true;
-const roster = h("a", "rq-roster"); roster.textContent = "Mi plantel (criar, entrenar, equipar, alineación)"; roster.href = "/?hosted=1&roster=1";
-Object.assign(roster.style, { display: "inline-block", margin: "12px 0 0 0", color: "#bff2ff" });
-const logout = h("button", "rq-logout"); logout.textContent = "Cerrar sesión";
-Object.assign(logout.style, { padding: "6px 0", margin: "28px 0 0 0", font: "14px system-ui", display: "block", background: "none", border: "none", color: "#8b95a5", textDecoration: "underline", cursor: "pointer" });
+const head = h("header"); head.className = "rq-head";
+const title = h("h1"); title.textContent = "Meow · ranking";
+const note = h("span"); note.textContent = "versión de prueba";
+head.append(title, note);
+const ratingBox = h("section", "rq-rating"); ratingBox.className = "card";
+const more = h("details", "rq-more"); more.className = "rq-more"; more.hidden = true;
+const moreSum = h("summary"); moreSum.textContent = "¿Cómo funcionan el rating y las bandas?";
+const moreBody = h("div"); moreBody.className = "body";
+more.append(moreSum, moreBody);
+const next = h("div", "rq-next"); next.hidden = true;
+const queueBox = h("section", "rq-queue"); queueBox.setAttribute("role", "status");
+const join = h("button", "rq-join"); join.className = "rq-go"; join.textContent = "Buscar rival";
+const leave = h("button", "rq-leave"); leave.className = "rq-cancel"; leave.textContent = "Cancelar búsqueda"; leave.hidden = true;
+const ready = h("button", "rq-ready"); ready.className = "rq-go"; ready.textContent = "Listo con mi alineación guardada"; ready.hidden = true; ready.style.marginTop = "10px";
+const open = h("a", "rq-open"); open.className = "rq-openlink"; open.textContent = "Abrir la partida"; open.href = "/?hosted=1";
+const roster = h("a", "rq-roster"); roster.className = "rq-roster"; roster.textContent = "Mi plantel (criar, entrenar, equipar, alineación)"; roster.href = "/?hosted=1&roster=1";
+const logout = h("button", "rq-logout"); logout.className = "rq-logout"; logout.textContent = "Cerrar sesión";
 logout.onclick = async () => {
   logout.disabled = true; logout.textContent = "Cerrando…";
   let confirmed = false;
@@ -32,24 +72,73 @@ logout.onclick = async () => {
   const done = h("p", "rq-logged-out"); done.setAttribute("role", "status"); done.textContent = "Sesión cerrada en este dispositivo. Para volver a entrar necesitás una invitación o tu contraseña.";
   root.replaceChildren(done);
 };
-root.append(title, note, ratingBox, queueBox, next, join, leave, ready, open, h("br"), roster, logout);
+root.append(head, ratingBox, more, next, queueBox, join, leave, ready, open, roster, logout);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
+// Tooltip chips: tap/click toggles, one open at a time, click elsewhere closes.
+let openChip: any = null;
+function closeChip() { if (openChip) { openChip.classList.remove("open"); openChip.setAttribute("aria-expanded", "false"); openChip = null; } }
+document.addEventListener("click", closeChip);
+function chip(id: string, labelHtml: string, tipText: string) {
+  const c = h("button", id); c.type = "button"; c.className = "chip"; c.setAttribute("aria-expanded", "false");
+  const lab = h("span"); lab.innerHTML = labelHtml;
+  const tip = h("span"); tip.className = "tip"; tip.setAttribute("role", "tooltip"); tip.textContent = tipText;
+  c.append(lab, tip);
+  c.onclick = (ev: any) => { ev.stopPropagation(); const was = c.classList.contains("open"); closeChip(); if (!was) { c.classList.add("open"); c.setAttribute("aria-expanded", "true"); openChip = c; } };
+  return c;
+}
+const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 function showRating(r: Rating) {
-  if (r.state !== "ok") { ratingBox.textContent = "Rating no disponible por ahora."; return; }
+  moreBody.textContent = "";
+  if (r.state !== "ok") { ratingBox.textContent = "Rating no disponible por ahora."; more.hidden = true; return; }
+  more.hidden = false;
   ratingBox.textContent = "";
-  const line = (id: string, text: string, css = "") => { const d = document.createElement("div"); if (id) d.id = id; d.textContent = text; if (css) d.style.cssText = css; ratingBox.appendChild(d); };
-  line("rq-rating-head", `Rating ${r.rating} · Banda ${r.band}`, "font-size:26px;font-weight:700;margin-bottom:6px");
+  const top = h("div"); top.className = "rq-top";
+  const left = h("div");
+  const l1 = h("div"); l1.className = "rq-lbl"; l1.textContent = "Rating";
+  const num = h("div", "rq-rating-head"); num.className = "rq-num"; num.textContent = String(r.rating);
+  left.append(l1, num);
+  if (r.provisional_note) left.append(chip("rq-rating-prov", "⚡ <b>Provisional</b> ⓘ", r.provisional_note + (r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : "")));
+  const right = h("div"); right.className = "rq-band";
+  const l2 = h("div"); l2.className = "rq-lbl"; l2.textContent = "Banda";
+  const badge = h("div"); badge.className = `rq-badge band-${r.band === "A" ? "A" : "B"}`; badge.textContent = r.band;
+  right.append(l2, badge);
+  top.append(left, right);
+  ratingBox.append(top);
+  const se = r.season;
+  if (se) {
+    const sep = h("hr"); sep.className = "rq-sep"; ratingBox.append(sep);
+    const season = h("div");
+    const row = h("div"); row.className = "rq-season-row";
+    const l3 = h("div"); l3.className = "rq-lbl"; l3.textContent = "Temporada";
+    const d = new Date(se.ends_at_utc * 1000);
+    const close = h("div"); close.className = "rq-close"; close.textContent = `cierra el ${d.getUTCDate()} ${MESES[d.getUTCMonth()]} ${d.getUTCFullYear()} · UTC`;
+    row.append(l3, close);
+    const segs = h("div"); segs.className = "rq-segs";
+    const total = Math.max(1, se.min_matches);
+    for (let i = 0; i < total; i++) { const seg = document.createElement("i"); if (i < Math.min(se.matches, total)) seg.className = "on"; segs.appendChild(seg); }
+    const need = Math.max(0, se.min_matches - se.matches);
+    const proj = need > 0 ? `te faltan ${need} para poder cambiar de banda` : se.projected_band ? `si cerrara hoy, quedarías en banda ${se.projected_band}` : `aún no hay clasificados suficientes (${se.eligible}/${se.min_eligible}) para cambiar bandas`;
+    const sub = h("div", "season-current"); sub.className = "rq-sub"; sub.textContent = `${se.matches}/${se.min_matches} partidas · ${proj}.`;
+    season.append(row, segs, sub);
+    if (r.decayed_points > 0) season.append(chip("rq-rating-decay", `📉 <b>−${r.decayed_points} puntos</b> ⓘ`, `Estuviste ${r.days_absent} días sin jugar. La banda solo cambia al cierre de temporada.`));
+    else if (r.grace_days_left > 0) season.append(chip("rq-rating-grace", `🛡 <b>${r.grace_days_left} días de gracia</b> ⓘ`, "No perdés puntos por inactividad durante este período. La banda solo cambia al cierre de temporada."));
+    ratingBox.append(season);
+  }
+  // Full texts live in the collapsible: nothing informational is removed, only relocated.
+  const add = (text: string) => { const d = document.createElement("div"); d.textContent = text; moreBody.appendChild(d); };
+  if (r.provisional_note) add(r.provisional_note + (r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""));
   const decay = r.decayed_points > 0 ? `Perdiste ${r.decayed_points} puntos por ${r.days_absent} días sin jugar.` : r.grace_days_left > 0 ? `Te quedan ${r.grace_days_left} días de gracia sin perder puntos.` : "";
-  if (decay) line("rq-rating-decay", decay);
-  if (r.provisional_note) line("rq-rating-prov", r.provisional_note + (r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""), "color:#b8c0cc;font-size:15px;margin-top:4px");
-  line("rq-rating-band", "La banda solo cambia al cierre de temporada.", "color:#b8c0cc;font-size:15px;margin-top:4px");
-  const se = r.season; if (!se) return;
-  const need = Math.max(0, se.min_matches - se.matches);
-  const proj = need > 0 ? `te faltan ${need} partidas para poder cambiar de banda.` : se.projected_band ? `si cerrara hoy, quedarías en banda ${se.projected_band}.` : `aún no hay jugadores clasificados suficientes (${se.eligible}/${se.min_eligible}) para cambiar bandas.`;
-  line("season-current", `Temporada actual: ${se.matches}/${se.min_matches} partidas, cierra el ${new Date(se.ends_at_utc * 1000).toISOString().slice(0, 10)} (UTC); ${proj}`);
-  const ls = se.last_season;
-  if (ls) line("season-last", `Temporada anterior: ${ls.band_before === "B" && ls.band_after === "A" ? "subiste a la banda A" : ls.band_before === "A" && ls.band_after === "B" ? "bajaste a la banda B" : `seguiste en la banda ${ls.band_after}`} (${ls.matches} partidas jugadas).`);
+  if (decay) add(decay);
+  add("La banda solo cambia al cierre de temporada.");
+  if (se) {
+    const need = Math.max(0, se.min_matches - se.matches);
+    const proj = need > 0 ? `te faltan ${need} partidas para poder cambiar de banda.` : se.projected_band ? `si cerrara hoy, quedarías en banda ${se.projected_band}.` : `aún no hay jugadores clasificados suficientes (${se.eligible}/${se.min_eligible}) para cambiar bandas.`;
+    add(`Temporada actual: ${se.matches}/${se.min_matches} partidas, cierra el ${new Date(se.ends_at_utc * 1000).toISOString().slice(0, 10)} (UTC); ${proj}`);
+    const ls = se.last_season;
+    if (ls) add(`Temporada anterior: ${ls.band_before === "B" && ls.band_after === "A" ? "subiste a la banda A" : ls.band_before === "A" && ls.band_after === "B" ? "bajaste a la banda B" : `seguiste en la banda ${ls.band_after}`} (${ls.matches} partidas jugadas).`);
+  }
+  add("Cuando los dos estén listos, el servidor crea el encuentro.");
 }
 let noLineup = false; let lastQ: Queue = { state: "not_queued" };
 function applyJoin() { if (noLineup && lastQ.state === "not_queued") join.disabled = true; }
@@ -74,8 +163,9 @@ function showQueue(q: Queue, fromPoll = false) {
   };
   queueBox.textContent = text[q.state] ?? "";
   queueBox.dataset.state = lostPlace ? "lost_place" : q.state;
-  join.disabled = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left" || q.state === "match_started"; leave.disabled = q.state !== "waiting" && q.state !== "pair_found" && q.state !== "rival_left" && q.state !== "match_started";
-  open.hidden = q.state !== "match_started"; open.style.display = q.state === "match_started" ? "inline-block" : "none";
+  const active = q.state === "waiting" || q.state === "pair_found" || q.state === "rival_left" || q.state === "match_started";
+  join.disabled = active; leave.hidden = !active; leave.disabled = !active;
+  open.hidden = q.state !== "match_started"; open.style.display = q.state === "match_started" ? "block" : "none";
   ready.hidden = q.state !== "pair_found"; ready.disabled = q.state === "pair_found" && q.you_ready;
   applyJoin();
 }
