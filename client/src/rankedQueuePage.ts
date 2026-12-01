@@ -1,5 +1,6 @@
 // Local page for rating display + ranked queue: pair found -> ready with the saved lineup -> encounter created by the server.
 // Local/isolated only. The match screen itself (turns, frozen notice) is not part of this page.
+import { syntheticPartsEnabled } from "./syntheticParts";
 type Season = { matches: number; min_matches: number; ends_at_utc: number; eligible: number; min_eligible: number; projected_band: string | null; last_season: { band_before: string; band_after: string; matches: number } | null };
 type Rating = { state: "ok"; rating: number; band: string; provisional_note: string | null; days_absent: number; grace_days_left: number; decayed_points: number; season?: Season } | { state: "unavailable"; reason: string };
 type Queue = { state: "not_queued" } | { state: "waiting"; waited_secs: number; window: number } | { state: "no_rival_now" } | { state: "disconnected" } | { state: "rival_left" } | { state: "pair_found"; rival_rating: number; you_ready: boolean; rival_ready: boolean } | { state: "match_started"; match_id: string } | { state: "start_failed" } | { state: "unavailable"; reason: string };
@@ -35,6 +36,16 @@ details.rq-more summary { text-align:center; color:#9aa3b5; font-size:13px; curs
 details.rq-more summary::after { content:" ▾"; }
 details.rq-more[open] summary::after { content:" ▴"; }
 details.rq-more .body { background:#1c2230; border-radius:12px; padding:14px 16px; margin-top:10px; color:#b8c0cc; font-size:13.5px; display:grid; gap:8px; }
+.lb-row { display:flex; align-items:baseline; gap:10px; padding:6px 8px; border-radius:8px; }
+.lb-row.you { background:#232b3d; }
+.lb-pos { color:#9aa3b5; width:26px; text-align:right; font-variant-numeric:tabular-nums; }
+.lb-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.lb-band { font-weight:700; }
+.lb-band.band-A { color:#e8c25a; }
+.lb-band.band-B { color:#7aa2f7; }
+.lb-num { font-variant-numeric:tabular-nums; color:#e8ebf2; min-width:40px; text-align:right; }
+.lb-dec { color:#e8836b; font-size:12px; }
+.lb-empty { color:#9aa3b5; }
 #rq-queue { text-align:center; color:#9aa3b5; font-size:13px; min-height:20px; margin:0 0 12px; }
 #rq-next { text-align:center; color:#e8c25a; font-size:13px; margin:0 0 12px; }
 button.rq-go { display:block; width:100%; background:#e8c25a; color:#221a05; border:0; border-radius:12px; padding:16px; font-size:17px; font-weight:700; cursor:pointer; font-family:inherit; }
@@ -56,6 +67,32 @@ const more = h("details", "rq-more"); more.className = "rq-more"; more.hidden = 
 const moreSum = h("summary"); moreSum.textContent = "¿Cómo funcionan el rating y las bandas?";
 const moreBody = h("div"); moreBody.className = "body";
 more.append(moreSum, moreBody);
+const ranking = h("details", "rq-lb"); ranking.className = "rq-more"; ranking.hidden = !syntheticPartsEnabled();
+const rankingSum = h("summary"); rankingSum.textContent = "Ranking general (experimental)";
+const rankingBody = h("div"); rankingBody.className = "body";
+ranking.append(rankingSum, rankingBody);
+type RankingEntry = { position: number; player: string; band: string; provisional: boolean; you: boolean; rating?: number; decayed_points?: number; days_absent?: number };
+type Ranking = { state: "ok"; show: { number: boolean; decay: boolean }; entries: RankingEntry[] } | { state: "unavailable"; reason: string };
+async function loadRanking() {
+  rankingBody.dataset.loaded = "1";
+  rankingBody.textContent = "Cargando…";
+  let r: Ranking;
+  try { r = await call("GET", "/ranking/general"); } catch { rankingBody.textContent = "No se pudo cargar el ranking."; return; }
+  rankingBody.textContent = "";
+  if (r.state !== "ok") { const p = h("div"); p.className = "lb-empty"; p.textContent = "Ranking no disponible por ahora."; rankingBody.append(p); return; }
+  if (r.entries.length === 0) { const p = h("div"); p.className = "lb-empty"; p.textContent = "Todavía no hay jugadores con rating."; rankingBody.append(p); return; }
+  for (const e of r.entries) {
+    const row = h("div"); row.className = "lb-row" + (e.you ? " you" : "");
+    const pos = h("span"); pos.className = "lb-pos"; pos.textContent = String(e.position);
+    const name = h("span"); name.className = "lb-name"; name.textContent = e.player + (e.you ? " (vos)" : "") + (e.provisional ? " ⚡" : "");
+    const band = h("span"); band.className = `lb-band band-${e.band === "A" ? "A" : "B"}`; band.textContent = e.band;
+    row.append(pos, name, band);
+    if (e.rating !== undefined) { const num = h("span"); num.className = "lb-num"; num.textContent = String(e.rating); row.append(num); }
+    if (e.decayed_points !== undefined && e.decayed_points > 0) { const dec = h("span"); dec.className = "lb-dec"; dec.textContent = `📉 −${e.decayed_points}`; row.append(dec); }
+    rankingBody.append(row);
+  }
+}
+ranking.addEventListener("toggle", () => { if (ranking.open && !rankingBody.dataset.loaded) void loadRanking(); });
 const next = h("div", "rq-next"); next.hidden = true;
 const queueBox = h("section", "rq-queue"); queueBox.setAttribute("role", "status");
 const join = h("button", "rq-join"); join.className = "rq-go"; join.textContent = "Buscar rival";
@@ -72,7 +109,7 @@ logout.onclick = async () => {
   const done = h("p", "rq-logged-out"); done.setAttribute("role", "status"); done.textContent = "Sesión cerrada en este dispositivo. Para volver a entrar necesitás una invitación o tu contraseña.";
   root.replaceChildren(done);
 };
-root.append(head, ratingBox, more, next, queueBox, join, leave, ready, open, roster, logout);
+root.append(head, ratingBox, more, ranking, next, queueBox, join, leave, ready, open, roster, logout);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 // Tooltip chips: tap/click toggles, one open at a time, click elsewhere closes.

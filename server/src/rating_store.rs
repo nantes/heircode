@@ -231,6 +231,21 @@ pub async fn read_display(pool: &PgPool, user_id: &str, now_utc: i64, cfg: &Rati
     Ok(d)
 }
 
+/// Read-only: every stored rating projected at `now`, sorted by projected visible (ties by user_id), for the
+/// general ranking screen. The band is the stored column (only changes at season close), never re-derived here.
+pub async fn list_displays(pool: &PgPool, now_utc: i64, cfg: &RatingConfig) -> Result<Vec<(String, RatingDisplay)>, sqlx::Error> {
+    let rows: Vec<(String, f64, f64, f64, i64, Option<String>)> = sqlx::query_as("SELECT user_id, visible, rd, sigma, last_valid_match_utc, band FROM user_ratings ORDER BY user_id").fetch_all(pool).await?;
+    let mut out: Vec<(String, RatingDisplay)> = Vec::with_capacity(rows.len());
+    for (user_id, visible, rd, _sigma, last, band_raw) in rows {
+        let stored = StoredRating { visible, rd, last_valid_match_utc: last };
+        let mut d = display(&stored, now_utc, cfg);
+        d.band = match band_raw.as_deref() { Some("A") => Band::A, _ => Band::B };
+        out.push((user_id, d));
+    }
+    out.sort_by(|a, b| b.1.rating.cmp(&a.1.rating).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
 #[allow(unused)]
 fn _glicko_state(p: &PersistedRating) -> Glicko2 { Glicko2 { rating: p.stored.visible, rd: p.stored.rd, sigma: p.sigma } }
 

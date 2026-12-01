@@ -218,6 +218,27 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
             Err(_)=>unavailable("rating_unavailable"),
         }
     }
+    /// Read-only: the general per-user ranking (approved model 29 Nov). Built behind the client flag, no deploy yet.
+    /// D1/D2 are env flips (D4: reversible config, no code): MEOW_RANKING_SHOW_NUMBER=0 hides the numeric rating,
+    /// MEOW_RANKING_SHOW_DECAY=0 keeps a player's absence private. Any verified player may read it (private pilot).
+    async fn ranking_general(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>)->Response{
+        let unavailable=|reason:&str|Json(serde_json::json!({"state":"unavailable","reason":reason})).into_response();
+        let Some(pool)=state.pool.as_ref() else {return unavailable("no_database");};
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs() as i64).unwrap_or(0);
+        let show_number=std::env::var("MEOW_RANKING_SHOW_NUMBER").map(|v|v!="0").unwrap_or(true);
+        let show_decay=std::env::var("MEOW_RANKING_SHOW_DECAY").map(|v|v!="0").unwrap_or(true);
+        match crate::rating_store::list_displays(pool,now,&crate::rating::RatingConfig::default()).await{
+            Ok(list)=>{
+                let entries:Vec<serde_json::Value>=list.iter().enumerate().map(|(i,(u,d))|{
+                    let mut e=serde_json::json!({"position":i+1,"player":u,"band":match d.band{crate::rating::Band::A=>"A",crate::rating::Band::B=>"B"},"provisional":d.provisional_note.is_some(),"you":u==player.id()});
+                    if show_number{e["rating"]=serde_json::json!(d.rating);}
+                    if show_decay{e["decayed_points"]=serde_json::json!(d.decayed_points);e["days_absent"]=serde_json::json!(d.days_absent);}
+                    e
+                }).collect();
+                Json(serde_json::json!({"state":"ok","show":{"number":show_number,"decay":show_decay},"entries":entries})).into_response()},
+            Err(_)=>unavailable("ranking_unavailable"),
+        }
+    }
     /// Read-only: the latest annulled ranked encounter of this player in the last 24 h (provisional window), so whoever returns late is told.
     /// The reason is kept apart: our own restart is not an abandonment.
     async fn my_last_voided(State(state):State<Arc<crate::AppState>>,Extension(player):Extension<VerifiedPlayer>)->Response{
@@ -415,6 +436,7 @@ pub(crate) fn scoped_router(state: Arc<crate::AppState>, sessions: SessionRegist
     let router=router
         .route("/me/match",get(admission))
         .route("/me/rating",get(my_rating))
+        .route("/ranking/general",get(ranking_general))
         .route("/session/logout",axum::routing::post(logout))
         .route("/me/last-voided",get(my_last_voided))
         .route("/me/queue",get(queue_status).post(queue_join).delete(queue_leave))
