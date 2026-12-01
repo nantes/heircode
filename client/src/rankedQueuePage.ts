@@ -20,7 +20,17 @@ Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding:
 const next = h("div", "rq-next"); Object.assign(next.style, { margin: "8px 0", color: "#e8c25a" }); next.hidden = true;
 const roster = h("a", "rq-roster"); roster.textContent = "Mi plantel (criar, entrenar, equipar, alineación)"; roster.href = "/?hosted=1&roster=1";
 Object.assign(roster.style, { display: "inline-block", margin: "12px 0 0 0", color: "#bff2ff" });
-root.append(title, note, ratingBox, queueBox, next, join, leave, ready, open, h("br"), roster);
+const logout = h("button", "rq-logout"); logout.textContent = "Cerrar sesión";
+Object.assign(logout.style, { minHeight: "48px", padding: "12px 18px", margin: "24px 0 0 0", font: "inherit", display: "block" });
+logout.onclick = async () => {
+  logout.disabled = true; logout.textContent = "Cerrando…";
+  let confirmed = false;
+  try { const r = await fetch("/session/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); confirmed = r.status === 204 || r.status === 401; } catch { confirmed = false; }
+  if (!confirmed) { logout.disabled = false; logout.textContent = "Cerrar sesión"; const m = h("p", "rq-logout-error"); m.setAttribute("role", "alert"); m.textContent = "No se pudo confirmar el cierre de sesión. Probá de nuevo."; logout.after(m); return; }
+  const done = h("p", "rq-logged-out"); done.setAttribute("role", "status"); done.textContent = "Sesión cerrada en este dispositivo. Para volver a entrar necesitás una invitación o tu contraseña.";
+  root.replaceChildren(done);
+};
+root.append(title, note, ratingBox, queueBox, next, join, leave, ready, open, h("br"), roster, logout);
 const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 function showRating(r: Rating) {
