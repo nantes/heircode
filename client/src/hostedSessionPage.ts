@@ -31,7 +31,7 @@ function render() {
   if (state) details.textContent = `Paso confirmado: ${state.tick}\nTurno: ${state.current_turn}\n${state.entities.map((unit) => `${unit.id}: ${unit.hp} HP · ${unit.ap} AP`).join("\n")}`;
 }
 void HostedSession.open(location).then((opened) => {
-  session = opened; account.textContent = `Cuenta verificada: ${session.playerId}`;
+  session = opened; account.textContent = "Sesión privada verificada";
   session.onPhase((next) => { phase = next; render(); });
   session.onMessage((env: Envelope) => {
     const m = env.message;

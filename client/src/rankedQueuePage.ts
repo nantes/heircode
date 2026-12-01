@@ -13,7 +13,9 @@ const ratingBox = h("section", "rq-rating"); const queueBox = h("section", "rq-q
 const join = h("button", "rq-join"); join.textContent = "Buscar rival";
 const leave = h("button", "rq-leave"); leave.textContent = "Cancelar búsqueda";
 const ready = h("button", "rq-ready"); ready.textContent = "Listo con mi alineación guardada"; ready.hidden = true;
-for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit" });
+for (const b of [join, leave, ready]) Object.assign(b.style, { minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", font: "inherit", borderRadius: "4px", cursor: "pointer" });
+for (const b of [join, ready]) Object.assign(b.style, { background: "#e8c25a", color: "#15181d", border: "none", fontWeight: "700" });
+Object.assign(leave.style, { background: "transparent", color: "#f1f3f6", border: "1px solid #4a5568" });
 for (const s of [ratingBox, queueBox]) Object.assign(s.style, { background: "#222833", padding: "16px", borderRadius: "8px", margin: "16px 0" });
 const open = h("a", "rq-open"); open.textContent = "Abrir la partida"; open.href = "/?hosted=1"; open.hidden = true; 
 Object.assign(open.style, { display: "inline-block", minHeight: "48px", padding: "12px 18px", margin: "12px 12px 0 0", background: "#e8c25a", color: "#15181d", borderRadius: "4px", textDecoration: "none", boxSizing: "border-box" }); open.style.display = "none";
@@ -21,7 +23,7 @@ const next = h("div", "rq-next"); Object.assign(next.style, { margin: "8px 0", c
 const roster = h("a", "rq-roster"); roster.textContent = "Mi plantel (criar, entrenar, equipar, alineación)"; roster.href = "/?hosted=1&roster=1";
 Object.assign(roster.style, { display: "inline-block", margin: "12px 0 0 0", color: "#bff2ff" });
 const logout = h("button", "rq-logout"); logout.textContent = "Cerrar sesión";
-Object.assign(logout.style, { minHeight: "48px", padding: "12px 18px", margin: "24px 0 0 0", font: "inherit", display: "block" });
+Object.assign(logout.style, { padding: "6px 0", margin: "28px 0 0 0", font: "14px system-ui", display: "block", background: "none", border: "none", color: "#8b95a5", textDecoration: "underline", cursor: "pointer" });
 logout.onclick = async () => {
   logout.disabled = true; logout.textContent = "Cerrando…";
   let confirmed = false;
@@ -35,10 +37,14 @@ const json = { "Content-Type": "application/json" };
 async function call(method: string, path: string) { const r = await fetch(path, { method, headers: method === "GET" ? {} : json, credentials: "same-origin" }); if (r.status === 401) throw new Error("session"); return r.json(); }
 function showRating(r: Rating) {
   if (r.state !== "ok") { ratingBox.textContent = "Rating no disponible por ahora."; return; }
-  const decay = r.decayed_points > 0 ? ` Perdiste ${r.decayed_points} puntos por ${r.days_absent} días sin jugar.` : r.grace_days_left > 0 ? ` Te quedan ${r.grace_days_left} días de gracia sin perder puntos.` : "";
-  ratingBox.textContent = `Rating ${r.rating} · banda ${r.band}.${decay}${r.provisional_note ? " " + r.provisional_note : ""}${r.provisional_note && r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""} La banda solo cambia al cierre de temporada.`;
+  ratingBox.textContent = "";
+  const line = (id: string, text: string, css = "") => { const d = document.createElement("div"); if (id) d.id = id; d.textContent = text; if (css) d.style.cssText = css; ratingBox.appendChild(d); };
+  line("rq-rating-head", `Rating ${r.rating} · Banda ${r.band}`, "font-size:26px;font-weight:700;margin-bottom:6px");
+  const decay = r.decayed_points > 0 ? `Perdiste ${r.decayed_points} puntos por ${r.days_absent} días sin jugar.` : r.grace_days_left > 0 ? `Te quedan ${r.grace_days_left} días de gracia sin perder puntos.` : "";
+  if (decay) line("rq-rating-decay", decay);
+  if (r.provisional_note) line("rq-rating-prov", r.provisional_note + (r.band === "B" ? " Los jugadores nuevos empiezan en la banda B." : ""), "color:#b8c0cc;font-size:15px;margin-top:4px");
+  line("rq-rating-band", "La banda solo cambia al cierre de temporada.", "color:#b8c0cc;font-size:15px;margin-top:4px");
   const se = r.season; if (!se) return;
-  const line = (id: string, text: string) => { const d = document.createElement("div"); d.id = id; d.textContent = text; ratingBox.appendChild(d); };
   const need = Math.max(0, se.min_matches - se.matches);
   const proj = need > 0 ? `te faltan ${need} partidas para poder cambiar de banda.` : se.projected_band ? `si cerrara hoy, quedarías en banda ${se.projected_band}.` : `aún no hay jugadores clasificados suficientes (${se.eligible}/${se.min_eligible}) para cambiar bandas.`;
   line("season-current", `Temporada actual: ${se.matches}/${se.min_matches} partidas, cierra el ${new Date(se.ends_at_utc * 1000).toISOString().slice(0, 10)} (UTC); ${proj}`);

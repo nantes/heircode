@@ -93,7 +93,7 @@ export function renderClubPreparationPanel(
   if (isHosted) {
     const accountLine = document.createElement("p");
     accountLine.id = "hosted-club-account";
-    accountLine.textContent = `Cuenta verificada: ${clientId} · Sesión privada`;
+    accountLine.textContent = "Sesión privada verificada";
     accountLine.style.fontWeight = "600";
     panel.append(accountLine);
   }
@@ -665,7 +665,7 @@ export function renderClubPreparationPanel(
       overflowWrap: "anywhere",
     });
     const legend = document.createElement("legend");
-    legend.textContent = `#${unit.id} · ${{ triangle: "Filo", square: "Placa", circle: "Orbe" }[unit.shape] || unit.shape}`;
+    legend.textContent = `${{ triangle: "Filo", square: "Placa", circle: "Orbe" }[unit.shape] || unit.shape} · nº ${unit.id}`;
     field.append(legend);
 
     const stats = document.createElement("p");
@@ -830,7 +830,7 @@ export function renderClubPreparationPanel(
         }
         renderOrder();
       });
-      include.append(check, document.createTextNode(" Incluir #" + unit.id + (check.disabled ? " (primero asignale un chip a #" + unit.id + ")" : "")));
+      include.append(check, document.createTextNode(" Incluir " + ({ triangle: "Filo", square: "Placa", circle: "Orbe" }[unit.shape] || unit.shape) + " nº " + unit.id + (check.disabled ? " (necesita un chip asignado)" : "")));
       field.append(include);
 
       for (const [which, skill] of pairs[unit.shape].entries()) {
