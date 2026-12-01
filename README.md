@@ -24,6 +24,24 @@ a floor. Bots exist only as consequence-free practice.
 Private pilot, not published. The hosted pilot runs on free infrastructure
 (Render + Supabase) with synthetic data only.
 
+## Known issues
+
+- The mobile layout works but is not finished: arena labels and controls are still small at phone scale.
+- The general ranking screen ships disabled behind an experimental flag and stays empty until the first rated matches settle.
+- Legacy local leagues and cups against bots coexist with ranked PvP; they are relabelled, not yet merged or removed.
+- Per-unit combat stats (damage dealt/taken, kills, ticks alive) are not recorded yet, which limits balance analysis.
+- Backup and restore has been drilled locally only; no production restore drill yet.
+- Disconnect windows, restore grace and the 24 h annulment notice are provisional values pending real play.
+
+## Roadmap
+
+- First live season close: band A/B promotion and demotion after the first 8-week season with real players.
+- Seasonal championships for the top band.
+- Player marketplace for units and tokens (designed; hooks in place, build deferred).
+- New-player onboarding: single-entry intro from account creation to first lineup.
+- Finish the mobile experience.
+- Open the game beyond the private pilot.
+
 ## Build and test
 
 - Client: `cd client && npm ci && npx vitest run && npx vite build`
