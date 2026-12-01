@@ -545,6 +545,81 @@ export function syntheticAvatarCacheSize(): number {
   return canvasCache.size;
 }
 
+/* ---------- atlas baking (combat optimization: bake active units once per scene load) ---------- */
+
+export interface AtlasFrame {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SyntheticAtlasLayout {
+  cell: number;
+  columns: number;
+  rows: number;
+  width: number;
+  height: number;
+  frames: Map<string, number>;
+}
+
+/** Grid layout for N units; deterministic (input order). Pure: testable without canvas. */
+export function syntheticAtlasLayout(ids: string[], cell = 96): SyntheticAtlasLayout {
+  const n = Math.max(1, ids.length);
+  const columns = Math.min(n, Math.max(1, Math.ceil(Math.sqrt(n))));
+  const rows = Math.ceil(n / columns);
+  const frames = new Map<string, number>();
+  ids.forEach((id, i) => frames.set(id, i));
+  return { cell, columns, rows, width: columns * cell, height: rows * cell, frames };
+}
+
+export function syntheticAtlasFrame(layout: SyntheticAtlasLayout, id: string): AtlasFrame | null {
+  const i = layout.frames.get(id);
+  if (i === undefined) return null;
+  return { x: (i % layout.columns) * layout.cell, y: Math.floor(i / layout.columns) * layout.cell, w: layout.cell, h: layout.cell };
+}
+
+/** Bake the active units into one canvas (browser). Same compositor, atlas output. */
+export function bakeSyntheticAtlas(units: SyntheticAvatarInput[], cell = 96, opts?: { coreOnly?: boolean }): { canvas: HTMLCanvasElement; layout: SyntheticAtlasLayout } {
+  const layout = syntheticAtlasLayout(units.map((u) => u.id), cell);
+  const canvas = document.createElement("canvas");
+  canvas.width = layout.width;
+  canvas.height = layout.height;
+  const ctx2d = canvas.getContext("2d");
+  if (ctx2d) {
+    ctx2d.scale(cell / 96, cell / 96);
+    for (const u of units) {
+      const frame = syntheticAtlasFrame(layout, u.id);
+      if (!frame) continue;
+      ctx2d.save();
+      ctx2d.translate(frame.x * (96 / cell), frame.y * (96 / cell));
+      renderOps(ctx2d, composeSyntheticAvatar(u, opts));
+      ctx2d.restore();
+    }
+  }
+  return { canvas, layout };
+}
+
+/**
+ * Register a baked atlas in a Phaser scene: one texture, one frame per unit id.
+ * The arena swap (entities using their frame) is a separate approved-later decision.
+ */
+export function registerSyntheticAtlas(
+  scene: { textures: { addCanvas: (key: string, canvas: HTMLCanvasElement) => unknown; get: (key: string) => { add: (name: string, index: number, x: number, y: number, w: number, h: number) => void } } },
+  key: string,
+  units: SyntheticAvatarInput[],
+  cell = 96,
+): SyntheticAtlasLayout {
+  const { canvas, layout } = bakeSyntheticAtlas(units, cell);
+  scene.textures.addCanvas(key, canvas);
+  const texture = scene.textures.get(key);
+  for (const id of layout.frames.keys()) {
+    const f = syntheticAtlasFrame(layout, id)!;
+    texture.add(`unit-${id}`, 0, f.x, f.y, f.w, f.h);
+  }
+  return layout;
+}
+
 /* ---------- DOM element with idle bob + core pulse (approved first-delivery animation) ---------- */
 
 let cssInjected = false;

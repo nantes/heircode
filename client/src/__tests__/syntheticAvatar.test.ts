@@ -3,6 +3,8 @@ import {
   archetypeFor,
   composeSyntheticAvatar,
   geneDeform,
+  syntheticAtlasFrame,
+  syntheticAtlasLayout,
   syntheticAvatarCacheSize,
   type AvatarOp,
   type SyntheticAvatarInput,
@@ -115,5 +117,33 @@ describe("syntheticAvatar compositor", () => {
 
   it("cache module constant stays stable (smoke)", () => {
     expect(syntheticAvatarCacheSize()).toBeGreaterThanOrEqual(0);
+  });
+
+  it("atlas layout is a complete non-overlapping grid in input order", () => {
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const layout = syntheticAtlasLayout(ids, 96);
+    expect(layout.frames.size).toBe(6);
+    expect(layout.width % 96).toBe(0);
+    expect(layout.height % 96).toBe(0);
+    const cells = ids.map((id) => {
+      const f = syntheticAtlasFrame(layout, id);
+      expect(f).not.toBeNull();
+      return `${f!.x},${f!.y}`;
+    });
+    expect(new Set(cells).size).toBe(6);
+    expect(syntheticAtlasFrame(layout, "missing")).toBeNull();
+    // Deterministic: same ids, same cells.
+    expect(JSON.stringify(syntheticAtlasLayout(ids, 96).frames, (_, v) => (v instanceof Map ? [...v] : v))).toBe(
+      JSON.stringify(syntheticAtlasLayout(ids, 96).frames, (_, v) => (v instanceof Map ? [...v] : v)),
+    );
+  });
+
+  it("atlas layout handles a single unit and stays square-ish", () => {
+    const one = syntheticAtlasLayout(["only"], 48);
+    expect(one.width).toBe(48);
+    expect(one.height).toBe(48);
+    const nine = syntheticAtlasLayout(["1", "2", "3", "4", "5", "6", "7", "8", "9"], 96);
+    expect(nine.columns).toBe(3);
+    expect(nine.rows).toBe(3);
   });
 });
