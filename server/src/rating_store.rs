@@ -86,7 +86,8 @@ pub async fn season_info(pool: &PgPool, user_id: &str, now: i64, scfg: &crate::s
     use crate::season::{season_close, SeasonEntry};
     let rows: Vec<(String, f64, f64, String, i32, i32)> = sqlx::query_as("SELECT user_id, visible, rd, COALESCE(band,'B'), season_matches, inactive_seasons FROM user_ratings ORDER BY user_id").fetch_all(pool).await?;
     let idx = season_index(now, SEASON_ANCHOR_UTC, scfg.season_days);
-    let ends = SEASON_ANCHOR_UTC + (idx + 1) * scfg.season_days * 86_400;
+    // Before the anchor, matches already count toward season 0, so the first close is the end of season 0 (anchor + one season).
+    let ends = SEASON_ANCHOR_UTC + (idx.max(0) + 1) * scfg.season_days * 86_400;
     let me = rows.iter().position(|r| r.0 == user_id);
     let matches = me.map(|i| rows[i].4).unwrap_or(0);
     let entries: Vec<SeasonEntry> = rows.iter().enumerate().map(|(i, r)| SeasonEntry { id: i as u64, band: if r.3 == "A" { Band::A } else { Band::B }, rating: r.1, rd: r.2, matches: r.4 as u32, inactive_seasons: r.5 as u32 }).collect();
