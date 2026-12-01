@@ -4,7 +4,9 @@ afterEach(()=>{vi.unstubAllGlobals();document.body.replaceChildren();});
 describe("hosted read-only roster",()=>{
  it("renders casualty and lost equipment as text, never HTML",()=>{
   const root=document.createElement("section");renderHostedRoster(root,{player:"alice",units:[{id:1,shape:"<img src=x onerror=alert(1)>",life:"dead"}],last:{id:"m1",outcome:{message:{type:"GameOver",payload:{winner_id:"bob"}}}},last_equipment:[{entity_id:1,chip_id:"c1",ability:"FiloEstocada",destroyed:true}]});
-  expect(root.textContent).toContain("Baja permanente");expect(root.textContent).toContain("Chip perdido");expect(root.querySelector("img")).toBeNull();expect(root.querySelector("button")).toBeNull();
+  expect(root.textContent).toContain("Baja permanente");expect(root.textContent).toContain("Chip perdido");expect(root.querySelector("button")).toBeNull();
+  // Synthetic avatars are legitimate compositor-generated imgs; the guard is that unit data never becomes HTML.
+  for (const img of root.querySelectorAll("img")) { expect(img.className).toMatch(/^meow-synth-/); expect(img.getAttribute("src") ?? "").not.toBe("x"); expect(img.hasAttribute("onerror")).toBe(false); }
  });
  it("rejects a different owner response instead of displaying it",async()=>{
   vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({player:"bob",units:[{id:9,shape:"triangle",life:"alive"}]})}));const load=createHostedRoster("alice",document.body);await load.load();expect(document.body.textContent).toContain("No se pudo confirmar");expect(document.body.textContent).not.toContain("#9");

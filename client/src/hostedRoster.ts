@@ -1,4 +1,5 @@
 import type { GameMessage } from "./messages";
+import { syntheticAvatarElement } from "./syntheticAvatar";
 type Report = Extract<GameMessage, { type: "LabReport" }>["payload"];
 export function renderHostedRoster(root: HTMLElement, report: Report) {
   root.replaceChildren();
@@ -7,6 +8,23 @@ export function renderHostedRoster(root: HTMLElement, report: Report) {
   for (const unit of report.units ?? []) {
     const article = document.createElement("article"); article.dataset.unitId = String(unit.id);
     Object.assign(article.style, { borderTop: "1px solid #647080", padding: "12px 0", overflowWrap: "anywhere" });
+    {
+      const life0 = report.club?.units.find((item) => item.id === unit.id);
+      const avatar = syntheticAvatarElement({
+        id: String(unit.id),
+        shape: unit.shape,
+        genes: { hp: unit.genes?.hp_gen ?? 100, speed: unit.genes?.speed_gen ?? 10, power: unit.genes?.power_gen ?? 20, energy: unit.genes?.energy_gen ?? 30 },
+        chipEquipped: !!report.chips?.some((chip) => chip.entity_id === unit.id && !chip.destroyed && !!chip.ability),
+        mutation: life0?.mutation ?? null,
+        stage: report.club && life0 && report.club.day < life0.adult_at ? "infant" : "adult",
+        fatigue: !!(report.club && life0 && report.club.day < life0.fatigue_until),
+        damage: life0 ? Math.max(0, Math.min(3, 2 - life0.condition)) : 0,
+      }, 64);
+      avatar.style.float = "right";
+      avatar.style.margin = "0 0 4px 8px";
+      if (unit.life !== "alive") avatar.style.opacity = "0.4";
+      article.append(avatar);
+    }
     const name = document.createElement("h3"); name.textContent = `#${unit.id} · ${unit.shape}`;
     const state = document.createElement("p"); state.textContent = `${unit.life === "dead" ? "Baja permanente" : unit.life === "alive" ? "Vivo" : "Estado no disponible"}${unit.retired ? " · Retirado" : ""}${unit.locked ? " · En encuentro" : ""}`;
     article.append(name, state);
