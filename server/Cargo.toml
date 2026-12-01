@@ -27,6 +27,7 @@ portable-extraction = []
 portable-lab = []
 extraction-experiment-page = []
 durable-matches = []
+season-test-clock = []
 
 local-hosted = ["durable-matches"]
 dev-hosted-runner = ["local-hosted"]

@@ -81,12 +81,19 @@ pub async fn run() {
             let (scfg, rcfg) = (crate::season::SeasonConfig::default(), crate::rating::RatingConfig::default());
             loop {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                // Test-only build (feature `season-test-clock`, never in the default or deployed build): shifts the clock and shortens the tick.
+                #[cfg(feature = "season-test-clock")]
+                let now = now + std::env::var("MEOW_TEST_CLOCK_OFFSET_SECS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
                 match crate::rating_store::close_due_season(&pool, now, &scfg, &rcfg).await {
                     Ok(Some(crate::rating_store::SeasonClose::Closed { players, eligible })) => eprintln!("season closed: {players} players, {eligible} eligible"),
                     Ok(_) => {}
                     Err(e) => eprintln!("season close failed (will retry): {e}"),
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                #[cfg(feature = "season-test-clock")]
+                let tick = std::env::var("MEOW_TEST_TICK_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(3600);
+                #[cfg(not(feature = "season-test-clock"))]
+                let tick = 3600u64;
+                tokio::time::sleep(std::time::Duration::from_secs(tick)).await;
             }
         });
     }
