@@ -2,17 +2,17 @@
 
 ## 1. Status & Decision Boundary
 
-This document defines the PvP disconnect handling policy and pure state machine ([`disconnect_policy.rs`](server/src/disconnect_policy.rs)). Per `DECISIONS.md` and `docs/2026-11-29-implementation-plan-approved-direction.md`, live PvP matchmaking and WebSocket routing for two concurrent human players are not yet wired into `main.rs`; accordingly, `disconnect_policy.rs` is implemented and unit-tested as an isolated, checkpoint-serializable FSM module (`Unit D` preparation) without altering single-player practice, permadeath rules, or existing matchmaking behavior.
+This document defines the PvP disconnect handling policy and pure state machine ([`disconnect_policy.rs`](../../server/src/disconnect_policy.rs)). Per `DECISIONS.md` and `docs/archive/2026-11-29-implementation-plan-approved-direction.md`, live PvP matchmaking and WebSocket routing for two concurrent human players are not yet wired into `main.rs`; accordingly, `disconnect_policy.rs` is implemented and unit-tested as an isolated, checkpoint-serializable FSM module (`Unit D` preparation) without altering single-player practice, permadeath rules, or existing matchmaking behavior.
 
 ### Owner-Decided vs Open
 
 | Category | Item | Reference |
 | --- | --- | --- |
 | **Owner-Decided** | On disconnect in ranked PvP, turns and damage freeze for a bounded grace window. | `DECISIONS.md` (2026-11-29 14:04) |
-| **Owner-Decided** | On expiry, match resolves as surrender for the disconnected player: **survivors are kept**, **fallen units remain permanently dead** (no resurrection), rating counts a loss. | `DECISIONS.md` (2026-11-29 14:04); `docs/2026-11-29-implementation-plan-approved-direction.md` |
-| **Owner-Decided** | Anti-abuse cap prevents infinite stall via reconnect-disconnect loops; repeat abandoners get escalating cooldowns. | `docs/2026-11-29-implementation-plan-approved-direction.md` |
+| **Owner-Decided** | On expiry, match resolves as surrender for the disconnected player: **survivors are kept**, **fallen units remain permanently dead** (no resurrection), rating counts a loss. | `DECISIONS.md` (2026-11-29 14:04); `docs/archive/2026-11-29-implementation-plan-approved-direction.md` |
+| **Owner-Decided** | Anti-abuse cap prevents infinite stall via reconnect-disconnect loops; repeat abandoners get escalating cooldowns. | `docs/archive/2026-11-29-implementation-plan-approved-direction.md` |
 | **Owner-Decided** | Free practice vs bots has no disconnect penalty / permadeath / rating effect. | `DECISIONS.md`; `2026-11-29-direction-and-open-design.md` |
-| **Open Configuration** | Exact `per_disconnect_window_secs`, `total_freeze_budget_secs`, `max_freezes_per_match`, `cooldown_ladder_secs`. | `docs/2026-11-29-implementation-plan-approved-direction.md` ("Numbers ... are configuration, not decided") |
+| **Open Configuration** | Exact `per_disconnect_window_secs`, `total_freeze_budget_secs`, `max_freezes_per_match`, `cooldown_ladder_secs`. | `docs/archive/2026-11-29-implementation-plan-approved-direction.md` ("Numbers ... are configuration, not decided") |
 | **Open Policy** | Exact simultaneous dual-disconnect tie rule (mutual forfeit vs draw vs remaining alive count), rematch rules, queue rejoin delay UX. | Open pending playtest & owner confirmation |
 
 All numerical defaults in `DisconnectConfig::default()` (`per_disconnect_window_secs = 45`, `total_freeze_budget_secs = 90`, `max_freezes_per_match = 3`, cooldown ladder `[60, 300, 900, 3600]`) are **explicitly marked provisional / configurable** and read from config.

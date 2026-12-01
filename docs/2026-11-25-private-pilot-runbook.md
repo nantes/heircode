@@ -1,3 +1,5 @@
+> Historical doc (Nov 25, pre-launch). The pilot is now live on Render — see README.
+
 # Private Web Pilot Runbook
 
 Status: **NOT DEPLOYED / NOT READY FOR REAL USERS**.  

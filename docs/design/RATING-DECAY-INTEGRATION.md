@@ -2,7 +2,7 @@
 
 ## 1. Scope & Boundary
 
-This document is a **pure integration design note** per W6: no speculative per-user rating table, background cron, or live matchmaking code is wired into `server/src/` yet. It specifies how `Unit A` (pure rating + Glicko-2 decay core) and `Unit B` (persistence + read-only display) in `docs/2026-11-29-implementation-plan-approved-direction.md` integrate cleanly with the trustworthy match-settlement pipeline fixed in W4 (`lab::finalize`, `lab_pending_results`, `free_practice`, `clock_timestamp()`).
+This document is a **pure integration design note** per W6: no speculative per-user rating table, background cron, or live matchmaking code is wired into `server/src/` yet. It specifies how `Unit A` (pure rating + Glicko-2 decay core) and `Unit B` (persistence + read-only display) in `docs/archive/2026-11-29-implementation-plan-approved-direction.md` integrate cleanly with the trustworthy match-settlement pipeline fixed in W4 (`lab::finalize`, `lab_pending_results`, `free_practice`, `clock_timestamp()`).
 
 ### Owner-Decided vs Open
 
@@ -11,7 +11,7 @@ This document is a **pure integration design note** per W6: no speculative per-u
 | **Owner-Decided** | One rating per user (hidden matchmaking strength + uncertainty, displayed rank/band); no league fixtures in new model. | `DECISIONS.md` (2026-11-29 14:04) |
 | **Owner-Decided** | Consequence-free local practice vs bots (`free_practice = true`): zero effect on rating, inactivity grace clock, or permadeath. | `DECISIONS.md`; `2026-11-29-direction-and-open-design.md` |
 | **Owner-Decided** | Rating decays after long inactivity ("time set by us"); absence computes purely without touching units, lineage, or corpses. | `DECISIONS.md`; `2026-11-29-inactivity-policy-proposal.md` |
-| **Owner-Decided** | Disconnect surrender counts as a rating loss while survivors stay alive (`SurrenderOutcome`). | `docs/2026-11-29-implementation-plan-approved-direction.md` |
+| **Owner-Decided** | Disconnect surrender counts as a rating loss while survivors stay alive (`SurrenderOutcome`). | `docs/archive/2026-11-29-implementation-plan-approved-direction.md` |
 | **Open / Experimental** | Exact experimental initial values (v2 + 14:15 corrections): `grace_days = 42`, `decay_per_day = 5`, `max_decay_cap = 120`, `decay_floor = 1100` (only limits decay, never raises anyone below it), Glicko-2 Step 6 $\phi' = \sqrt{\phi^2 + \sigma^2}$ capped at `350`, `rating_period_days = 7`, `volatility = 0.06`, `provisional_rd_threshold = 110`, `scale = 173.7178`. | `2026-11-29-inactivity-policy-proposal.md` |
 | **Open Design** | Rematch farming & collusion mitigation rules, whether raw numeric MMR is shown alongside A/B bands, initial seeded rating for new accounts, exact mutual-disconnect rating weight, A/B band boundary thresholds. | `2026-11-29-inactivity-policy-proposal.md` (14:15 review); `2026-11-29-direction-and-open-design.md` |
 
